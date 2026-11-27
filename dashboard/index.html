@@ -103,7 +103,13 @@ h3 {font-size:15px}
 .editor .form-label {display:grid;gap:3px;font-size:12px;color:var(--mute)}
 .editor-title {margin-bottom:6px}
 .editor .button {padding:5px 8px}
-.editor-summary {margin-top:14px;padding:10px 13px}
+.editor .primary {border-color:var(--mint);background:var(--mint);color:var(--ink);font-weight:650}
+.editor .secondary {border-color:var(--mint);color:var(--mint)}
+.editor-run {margin-top:8px;min-height:25px}
+.editor-summary {display:grid;gap:9px;margin-bottom:12px;padding:10px 13px}
+.editor-check {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:end}
+.editor-check button {min-height:36px}
+.editor-result {overflow-wrap:anywhere}
 .editor-empty {position:absolute;inset:42% 10% auto;text-align:center;color:var(--mute);pointer-events:none}
 .editor-note {font-size:13px;color:var(--mute);min-height:19px;margin-top:9px}
 .confirmed {color:var(--mint)}
@@ -111,6 +117,7 @@ h3 {font-size:15px}
 @media(max-width:760px) {.layout {grid-template-columns:1fr}.diagram {height:260px}}
 @media(max-width:760px) {.device-form {grid-template-columns:1fr 1fr}.device-map {grid-template-columns:95px minmax(0,1fr)}}
 @media(max-width:760px) {.editor-grid {grid-template-columns:1fr}.editor-diagram {height:310px}}
+@media(max-width:520px) {.editor-check {grid-template-columns:1fr 1fr}.editor-check button {grid-column:1/-1}}
 @media(max-width:460px) {.wrap {padding-inline:11px}.graph {padding:6px}.node {min-width:43px;padding:4px}.node strong {font-size:13px}.node small {font-size:10px}.diagram {height:230px}.mode button {padding:7px 8px}}
 </style>
 </head>
@@ -193,16 +200,28 @@ h3 {font-size:15px}
   <div class="editor-top">
     <div><h1>Симуляция сети</h1><p class="sub">Добавляй узлы, перетаскивай их и соединяй кабелями.</p></div>
     <div class="actions">
+      <button type="button" class="button primary" id="run-model" disabled>Запустить схему</button>
       <button type="button" class="button" id="example-model">Загрузить пример</button>
-      <button type="button" class="button" id="reset-model">Включить всю схему</button>
+      <button type="button" class="button" id="reset-model">Восстановить элементы</button>
     </div>
+  </div>
+  <div class="status editor-run" role="status">
+    <span class="pill neutral" id="model-run-state">Схема остановлена</span>
+    <span class="meta" id="model-run-detail">Добавь узел, чтобы запустить симуляцию.</span>
   </div>
   <p class="editor-note" id="editor-feedback" role="status"></p>
   <fieldset id="model-fields" disabled>
     <div class="editor-grid">
       <section class="surface graph" aria-label="Пользовательская схема">
+        <div class="surface editor-summary">
+          <form id="check-model-route" class="editor-form editor-check" aria-label="Проверка маршрута">
+            <label class="form-label">Откуда<select id="model-source"></select></label>
+            <label class="form-label">Куда<select id="model-target"></select></label>
+            <button class="button secondary" type="submit">Проверить маршрут</button>
+          </form>
+          <p class="meta editor-result" id="model-route" role="status"></p>
+        </div>
         <div id="editor-diagram" class="diagram editor-diagram"></div>
-        <div class="surface editor-summary" id="model-route" role="status"></div>
       </section>
       <section class="surface panel editor-panel" aria-label="Редактор топологии">
         <form id="add-model-node" class="editor-form">
@@ -228,14 +247,6 @@ h3 {font-size:15px}
           <div class="actions">
             <button type="button" class="button" id="toggle-model-element"></button>
             <button type="button" class="button" id="remove-model-element">Удалить</button>
-          </div>
-        </div>
-        <hr>
-        <div class="editor-form">
-          <h2>Проверить маршрут</h2>
-          <div class="editor-pair">
-            <label class="form-label">Откуда<select id="model-source"></select></label>
-            <label class="form-label">Куда<select id="model-target"></select></label>
           </div>
         </div>
       </section>
@@ -702,11 +713,14 @@ document.addEventListener("visibilitychange",()=>{
 const modelDiagram = byId("editor-diagram");
 const modelNodeForm = byId("add-model-node");
 const modelLinkForm = byId("add-model-link");
+const modelRouteForm = byId("check-model-route");
 const modelControls = new Map();
 let model = {nodes:[],links:[],source:"",target:""};
 let selectedModel = "";
 let editorReady = false;
 let editorLoading = false;
+let modelRunning = false;
+let routeChecked = false;
 
 function modelId() {
   return Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,10);
@@ -747,22 +761,50 @@ function saveModel() {
   try { localStorage.setItem("netswarm-simulation",data); } catch (_) { modelNotice("Схема открыта в этом окне."); }
 }
 function updateModel(message="") {
+  if (!model.nodes.length) modelRunning = false;
+  routeChecked = false;
   modelNotice(message);
   saveModel();
   renderEditor();
 }
-function routeInModel() {
-  if (!findNode(model.source)?.enabled || !findNode(model.target)?.enabled || model.source===model.target) return null;
+function modelNetwork() {
+  const neighbors = new Map(model.nodes.filter(node=>node.enabled).map(node=>[node.id,[]]));
+  let cableCount = 0;
+  for (const cable of model.links) {
+    const {id,a,b} = cable;
+    if (!cable.enabled || !neighbors.has(a) || !neighbors.has(b)) continue;
+    neighbors.get(a).push({node:b,cable:id});
+    neighbors.get(b).push({node:a,cable:id});
+    cableCount++;
+  }
+  return {neighbors,cableCount};
+}
+function connectedGroups(neighbors) {
+  const unvisited = new Set(neighbors.keys());
+  let groups = 0;
+  for (const root of unvisited) {
+    groups++;
+    unvisited.delete(root);
+    const queue = [root];
+    for (const node of queue) {
+      for (const adjacent of neighbors.get(node)) {
+        if (unvisited.delete(adjacent.node)) queue.push(adjacent.node);
+      }
+    }
+  }
+  return groups;
+}
+function routeInModel(neighbors) {
+  if (!neighbors.has(model.source) || !neighbors.has(model.target) || model.source===model.target) return null;
   const previous = new Map([[model.source,null]]);
   const queue = [model.source];
   for (let i=0;i<queue.length;i++) {
     const current = queue[i];
     if (current===model.target) break;
-    for (const cable of model.links) {
-      const next = cable.a===current ? cable.b : cable.b===current ? cable.a : null;
-      if (next && !previous.has(next) && availableCable(cable)) {
-        previous.set(next,{node:current,cable:cable.id});
-        queue.push(next);
+    for (const {node,cable} of neighbors.get(current)) {
+      if (!previous.has(node)) {
+        previous.set(node,{node:current,cable});
+        queue.push(node);
       }
     }
   }
@@ -833,7 +875,10 @@ function draggable(control,node) {
 function renderEditor() {
   const elements = [...model.nodes,...model.links];
   const selected = elements.find(item=>item.id===selectedModel);
-  const path = routeInModel();
+  const network = modelNetwork();
+  const canCheck = !!findNode(model.source) && !!findNode(model.target) && model.source!==model.target;
+  const showRoute = canCheck && (modelRunning || routeChecked);
+  const path = showRoute ? routeInModel(network.neighbors) : null;
   const graph = document.createDocumentFragment();
   modelControls.clear();
   for (const item of [...model.links,...model.nodes]) {
@@ -876,13 +921,26 @@ function renderEditor() {
   byId("toggle-model-element").disabled = !selected;
   byId("remove-model-element").disabled = !selected;
   byId("toggle-model-element").textContent = selected?.enabled ? "Отключить" : "Включить";
+  const run = byId("run-model");
+  run.disabled = !model.nodes.length;
+  run.textContent = modelRunning ? "Остановить схему" : "Запустить схему";
+  const runState = byId("model-run-state");
+  runState.className = modelRunning ? "pill" : "pill neutral";
+  runState.textContent = modelRunning ? "Схема запущена" : "Схема остановлена";
+  byId("model-run-detail").textContent = modelRunning
+    ? `Активные узлы ${network.neighbors.size}/${model.nodes.length} · Кабели ${network.cableCount}/${model.links.length} · Группы связи ${connectedGroups(network.neighbors)}`
+    : model.nodes.length ? "Готово к запуску." : "Добавь узел, чтобы запустить симуляцию.";
   byId("reset-model").disabled = !elements.some(item=>!item.enabled);
   byId("example-model").disabled = model.nodes.length>0;
   modelLinkForm.querySelector("button").disabled = model.nodes.length<2 || model.links.length>=128;
   modelNodeForm.querySelector("button").disabled = model.nodes.length>=64;
-  byId("model-route").textContent = path ? "Маршрут · "+path.nodes.map(id=>findNode(id).name).join(" → ")
-    : model.source && model.target && model.source!==model.target ? "Связи между выбранными узлами нет"
-      : "Выбери два узла для проверки маршрута";
+  modelRouteForm.querySelector("button").disabled = !canCheck;
+  const result = byId("model-route");
+  result.className = "meta editor-result"+(showRoute ? path ? " confirmed" : " failed" : "");
+  result.textContent = path ? "Маршрут · "+path.nodes.map(id=>findNode(id).name).join(" → ")
+    : showRoute ? "Связи между выбранными узлами нет."
+      : canCheck ? "Нажми «Проверить маршрут» или запусти схему."
+        : "Выбери два разных узла для проверки маршрута.";
 }
 new ResizeObserver(layoutModel).observe(modelDiagram);
 modelNodeForm.addEventListener("submit",event=>{
@@ -918,6 +976,17 @@ byId("model-name").addEventListener("change",event=>{
 for (const position of ["source","target"]) {
   byId("model-"+position).addEventListener("change",event=>{model[position]=event.target.value;updateModel();});
 }
+modelRouteForm.addEventListener("submit",event=>{
+  event.preventDefault();
+  routeChecked = true;
+  renderEditor();
+});
+byId("run-model").addEventListener("click",()=>{
+  if (!model.nodes.length) return;
+  modelRunning = !modelRunning;
+  routeChecked = false;
+  renderEditor();
+});
 byId("toggle-model-element").addEventListener("click",()=>{
   const item = [...model.nodes,...model.links].find(element=>element.id===selectedModel);
   if (item) { item.enabled=!item.enabled; updateModel(); }
