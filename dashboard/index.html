@@ -114,6 +114,10 @@ h3 {font-size:15px}
 .live-diagram .node {min-width:92px;max-width:130px;padding:7px 9px;display:block;overflow:hidden}
 .live-diagram .node strong,.live-diagram .node small {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .live-diagram .node small {margin-top:2px}
+.live-diagram .node.cached {border-color:#768985;background:#1c2829}
+.live-diagram .node.reachable {border-color:var(--mint)}
+.live-diagram .node.reachable small {color:var(--mint)}
+.lan-filter {color:var(--mute);font-size:13px;display:flex;gap:6px;align-items:center}
 .live-diagram .link {height:24px}
 .live-diagram .link.route::after,.legend .route {border-color:#83d6f3;border-top-style:dashed}
 .live-diagram .link.neighbor::after,.legend .neighbor {border-color:#a9b6b4;border-top-style:dotted}
@@ -201,6 +205,7 @@ h3 {font-size:15px}
     <div class="actions">
       <button type="button" class="button" id="start-lab" hidden>Запустить стенд</button>
       <button type="button" class="button" id="restore-lab" hidden>Восстановить стенд</button>
+      <label class="lan-filter" id="stale-filter" hidden><input type="checkbox" id="hide-stale">Скрыть устаревшие записи</label>
       <button type="button" class="button" id="refresh-live">Обновить</button>
     </div>
   </div>
@@ -211,7 +216,7 @@ h3 {font-size:15px}
         <span id="live-route-key"><i class="active"></i>Маршрут Linux</span>
         <span id="live-cable-key"><i></i><span>Подтверждённая связь</span></span>
         <span id="lan-route-key" hidden><i class="route"></i>IP-маршрут к шлюзу</span>
-        <span id="lan-neighbor-key" hidden><i class="neighbor"></i>Сосед по ARP/NDP</span>
+        <span id="lan-neighbor-key" hidden><i class="neighbor"></i>Запись ARP/NDP</span>
         <span id="live-down-key"><i class="down"></i>Канал отключён</span>
       </div>
     </section>
@@ -222,6 +227,7 @@ h3 {font-size:15px}
       <ul class="live-ports" id="live-ports"></ul>
       <button type="button" class="button action" id="toggle-live" hidden></button>
       <button type="button" class="button action" id="open-node" hidden>Открыть терминал узла</button>
+      <button type="button" class="button action" id="ping-peer" hidden>Проверить связь</button>
       <button type="button" class="button action" id="configure-peer" hidden>Настроить подключение</button>
     </section>
   </div>
@@ -528,12 +534,16 @@ let liveBoard = {devices:[],cables:[]};
 let boardStructure = null;
 let hardware = {neighbors:[],sources:[],nodes:[],links:[]};
 let hardwareCheckedAt = null;
+const neighborProbes = new Map();
+let hideStale = false;
 let liveRequest = null;
 const livePlural = new Intl.PluralRules("ru-RU");
 
 function counted(value, forms) {
   return value+" "+forms[livePlural.select(value)];
 }
+
+const neighborEvidence = {cached:"Запись в кэше",stale:"Устаревшая запись",reachable:"Связь недавно подтверждена"};
 
 function limaBoard(snapshot) {
   if (!snapshot?.nodes) return {devices:[],cables:[]};
@@ -574,8 +584,8 @@ function lanBoard() {
     if (!peer) {
       const local = info.role==="local", gateway = info.role==="gateway";
       peer={id,name:info.name || info.host,caption:local || gateway ? info.host : info.interface || info.source,
-        detail:local ? "Интерфейсы этого Mac" : gateway ? "Шлюз локальной сети" : "Виден с Mac",
-        host:info.host,state:local || gateway ? true : null,observations:[],connection:info,local};
+        detail:local ? "Интерфейсы этого Mac" : gateway ? "Шлюз локальной сети" : "Обнаружен в локальной сети",
+        host:info.host,state:local || gateway ? true : null,observations:[],connection:info,local,gateway};
       neighbors.set(id,peer);
     }
     if (macAddress) chassis.set(macAddress,peer);
@@ -583,11 +593,31 @@ function lanBoard() {
     if (!peer.host) peer.host=info.host;
     if (info.name && peer.state==null) peer.name=info.name;
     if (info.type) peer.connection=info;
-    if (info.role==="gateway") peer.detail="Шлюз локальной сети";
-    const observation = [info.host,info.interface,info.type,info.source].filter(Boolean).join(" · ");
+    if (info.role==="gateway") {
+      peer.gateway=true;
+      peer.detail="Шлюз локальной сети";
+    }
+    if (info.reachability && !peer.local) (peer.cacheEntries ??= []).push(info);
+    const observation = [info.host,info.interface,info.type,info.source,neighborEvidence[info.reachability]].filter(Boolean).join(" · ");
     if (!peer.observations.includes(observation)) peer.observations.push(observation);
   }
   devices.push(...Array.from(neighbors.values()).sort((a,b)=>a.id.localeCompare(b.id)));
+  for (const peer of devices) {
+    if (!peer.cacheEntries?.length) continue;
+    const candidates=peer.cacheEntries.map(entry=>entry.host);
+    peer.pingHost=candidates.find(host=>!host.includes(":")) ?? candidates[0];
+    const probe=neighborProbes.get(peer.id);
+    if (probe?.host===peer.pingHost) peer.probe=probe;
+    if (peer.gateway || peer.local || peer.state!==null) continue;
+    const checked=peer.probe?.ok && Date.now()-peer.probe.at<30000;
+    const reachable=peer.cacheEntries.some(entry=>entry.reachability==="reachable");
+    peer.reachable=Boolean(checked || reachable);
+    peer.stale=!peer.reachable && peer.cacheEntries.every(entry=>entry.reachability==="stale");
+    peer.cached=!peer.reachable;
+    peer.caption=peer.reachable ? "Недавно отвечал" : peer.stale ? "Запись устарела" : "В кэше Mac";
+    peer.detail=peer.reachable ? "Есть свежее подтверждение связи" : peer.stale
+      ? "Устаревшая запись в таблице Mac" : "Запись в таблице Mac. Доступность неизвестна.";
+  }
   const byID = new Map(devices.map(device=>[device.id,device]));
   const cables = hardware.links.map(link=>({...link,name:byID.get(link.a).name+" — "+byID.get(link.b).name,state:true,kind:"lldp"}));
   const mac = byID.get("local-mac");
@@ -610,7 +640,10 @@ function lanBoard() {
     }
     cables.push(...observed.values());
   }
-  return {devices,cables};
+  if (!hideStale) return {devices,cables};
+  const visible=devices.filter(peer=>!peer.stale);
+  const ids=new Set(visible.map(peer=>peer.id));
+  return {devices:visible,cables:cables.filter(link=>ids.has(link.a) && ids.has(link.b))};
 }
 
 function boardLayout(devices,cables,viewport) {
@@ -692,6 +725,7 @@ function renderLive() {
   byId("live-cable-key").lastElementChild.textContent=isLima?"Подтверждённая связь":"Кабель по LLDP";
   byId("lan-route-key").hidden=isLima;
   byId("lan-neighbor-key").hidden=isLima;
+  byId("stale-filter").hidden=isLima;
   byId("start-lab").hidden = !mac || !isLima || !live || liveBoard.devices.some(device=>device.running);
   byId("start-lab").disabled = labBusy;
   byId("refresh-live").disabled = isLima && (labBusy || liveRequest===generation);
@@ -704,7 +738,7 @@ function renderLive() {
   const byKind = kind => liveBoard.cables.filter(cable=>cable.kind===kind).length;
   const counts = isLima ? counted(liveBoard.cables.length,{one:"связь",few:"связи",many:"связей"})
     : counted(byKind("route"),{one:"маршрут",few:"маршрута",many:"маршрутов"})+" через шлюз · "+
-      counted(byKind("neighbor"),{one:"видимый сосед",few:"видимых соседа",many:"видимых соседей"})+" · "+
+      counted(byKind("neighbor"),{one:"запись о соседе",few:"записи о соседях",many:"записей о соседях"})+" · "+
       counted(byKind("lldp"),{one:"кабель",few:"кабеля",many:"кабелей"})+" LLDP";
   byId("live-counts").textContent = checkedAt ? total+" · "+counts : "Ожидание данных";
   byId("live-updated").textContent = checkedAt ? "Обновлено "+new Date(checkedAt).toLocaleTimeString("ru-RU") : "";
@@ -764,6 +798,8 @@ function renderLive() {
     button.classList.toggle("active",active.has(item.id));
     button.classList.toggle("down",item.state===false);
     button.classList.toggle("unknown",item.state==null);
+    button.classList.toggle("cached",!!item.cached);
+    button.classList.toggle("reachable",!!item.reachable);
     button.classList.toggle("selected",item===selectedItem);
     button.setAttribute("aria-pressed",String(item===selectedItem));
   }
@@ -778,7 +814,7 @@ function renderLive() {
   byId("live-selection").textContent=selectedItem?.name ?? "Сведения об элементе";
   byId("live-selection-state").textContent=selectedItem
     ? cable ? isLima ? (selectedItem.state?"Связь активна на обоих портах":"Связь по кабелю отсутствует")
-      : {route:"Маршрут через шлюз из таблицы Mac",neighbor:"Сосед виден в локальном сегменте",lldp:"Кабель обнаружен по LLDP"}[selectedItem.kind]
+      : {route:"Маршрут через шлюз из таблицы Mac",neighbor:"Запись о соседе в таблице Mac",lldp:"Кабель обнаружен по LLDP"}[selectedItem.kind]
       : selectedItem.detail
     : "Нажми на устройство или кабель на карте.";
   const rows = selectedItem ? liveDetails(selectedItem,cable,isLima) : [];
@@ -803,6 +839,10 @@ function renderLive() {
   const terminal=byId("open-node");
   terminal.hidden=!mac || !isLima || !selectedItem?.managed || cable || !selectedItem.running;
   terminal.disabled=labBusy;
+  const ping=byId("ping-peer");
+  ping.hidden=!mac || isLima || cable || !selectedItem?.pingHost;
+  ping.disabled=!!selectedItem?.probe?.busy;
+  ping.textContent=ping.disabled ? "Проверяю…" : "Проверить связь";
   byId("configure-peer").hidden=isLima || cable || !selectedItem?.host || selectedItem.local;
 }
 function liveDetails(item,cable,isLima) {
@@ -817,13 +857,15 @@ function liveDetails(item,cable,isLima) {
     });
   }
   if (item.evidence) return [["Интерфейс Mac",item.interface],...item.evidence.map(info=>[
-    item.kind==="route" ? "Следующий узел" : info.source,info.host
+    item.kind==="route" ? "Следующий узел" : info.source,
+    [info.host,item.kind==="neighbor" && neighborEvidence[info.reachability]].filter(Boolean).join(" · ")
   ])];
   if (cable) return item.ports.map((port,index)=>{
     const host=liveBoard.devices.find(device=>device.id===(index===0?item.a:item.b));
     return [host.name,port];
   });
   return [...(item.host ? [["Адрес",item.host]] : []),...(item.mac ? [["MAC",item.mac]] : []),
+    ...(item.probe && !item.probe.busy ? [["Проверка · "+new Date(item.probe.at).toLocaleTimeString("ru-RU"),item.probe.detail]] : []),
     ...(item.observations ?? []).map(entry=>["Наблюдение",entry]),
     ...liveBoard.cables.filter(link=>link.a===item.id || link.b===item.id).map(link=>{
       const side=link.a===item.id ? 0 : 1;
@@ -843,6 +885,21 @@ function currentLiveItem() {
   return [...liveBoard.devices,...liveBoard.cables].find(item=>item.id===selectedLive[liveSource]);
 }
 livePicker.addEventListener("change",()=>{selectedLive[liveSource]=livePicker.value;renderLive();});
+byId("hide-stale").addEventListener("change",event=>{
+  hideStale=event.target.checked;
+  render();
+});
+byId("ping-peer").addEventListener("click",async()=>{
+  const item=currentLiveItem();
+  if (!item?.pingHost || item.probe?.busy) return;
+  const probe={host:item.pingHost,busy:true};
+  neighborProbes.set(item.id,probe);
+  render();
+  const result=await nativeRequest("pingNeighbor",{host:probe.host});
+  if (neighborProbes.get(item.id)!==probe) return;
+  neighborProbes.set(item.id,{host:probe.host,ok:result.ok,detail:result.detail || result.error,at:Date.now()});
+  render();
+});
 for (const button of document.querySelectorAll("[data-live-source]")) {
   if (button.dataset.liveSource==="lan") button.hidden=!mac;
   button.addEventListener("click",()=>{
@@ -1084,6 +1141,7 @@ function updateDiscovery() {
 window.netSwarmNetworkChanged=()=>{
   hardware={neighbors:[],sources:[],nodes:[],links:[]};
   hardwareCheckedAt=null;
+  neighborProbes.clear();
   if (discoveryActive) {
     render();
     restartDiscoveryPoll();

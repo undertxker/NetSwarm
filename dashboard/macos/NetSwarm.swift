@@ -334,6 +334,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private var discovery: Discovery?
     private var pathMonitor: NWPathMonitor?
     private var firstNetworkPath = true
+    private var networkEpoch = 0
+    private var neighborAddresses = Set<String>()
     private var lldpSources: [String: LLDPSource] = [:]
     private let links = ["client-r1", "r1-r2", "r2-r4", "r1-r3", "r3-r4", "r4-server"]
     private let nodes = ["client", "r1", "r2", "r3", "r4", "server"]
@@ -449,7 +451,14 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             discovery = nil
             reply(id, ["ok": true])
         case "discover":
-            readNeighbors(discovery?.services ?? [], id: id)
+            readNeighbors(discovery?.services ?? [], epoch: networkEpoch, id: id)
+        case "pingNeighbor":
+            let host = field("host", in: data)
+            let device = Device(id: UUID(), name: "Сосед", host: host, user: "", port: 22, web: nil)
+            guard neighborAddresses.contains(host), device.isValid else {
+                throw OperationError("Адрес больше не виден в таблице соседей Mac.")
+            }
+            checkPing(device, id: id)
         case "addLLDP":
             let source = LLDPSource(host: field("host", in: data), version: field("version", in: data),
                                     user: field("user", in: data), auth: data["auth"] as? String ?? "",
@@ -523,6 +532,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                     firstNetworkPath = false
                     return
                 }
+                networkEpoch += 1
+                neighborAddresses.removeAll()
                 lldpSources.removeAll()
                 if discovery != nil { discovery = Discovery() }
                 web.evaluateJavaScript("window.netSwarmNetworkChanged?.()", completionHandler: nil)
@@ -577,12 +588,15 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         }
     }
 
-    private func readNeighbors(_ services: [[String: String]], id: String) {
+    private func readNeighbors(_ services: [[String: String]], epoch: Int, id: String) {
         probeQueue.async { [self] in
             let local = localAddresses()
             let interfaces = Set(local.compactMap { $0["interface"] })
             var neighbors = local + services
-            let arp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/arp"), ["-an"], timeout: 3)
+            let arp = URL(fileURLWithPath: "/usr/sbin/arp")
+            let extendedARP = try? runCommand(arp, ["-anl"], timeout: 3)
+            let arpOutput = extendedARP?.status == 0 ? extendedARP?.stdout
+                : (try? runCommand(arp, ["-an"], timeout: 3))?.stdout
             let ndp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/ndp"), ["-an"], timeout: 3)
             let gateways = ["inet", "inet6"].flatMap { family -> [[String: String]] in
                 let routes = try? runCommand(URL(fileURLWithPath: "/usr/sbin/netstat"), ["-rn", "-f", family], timeout: 3)
@@ -597,17 +611,20 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             }
             let gatewayKeys = Set(gateways.compactMap(neighborKey))
             var seen = Set<String>()
-            let arpOutput = String(decoding: arp?.stdout ?? Data(), as: UTF8.self)
-            for line in arpOutput.split(separator: "\n") {
+            for line in String(decoding: arpOutput ?? Data(), as: UTF8.self).split(separator: "\n") {
                 let fields = line.split(whereSeparator: \.isWhitespace)
-                guard fields.count >= 6, fields[1].hasPrefix("("), fields[1].hasSuffix(")"), fields[4] == "on" else { continue }
-                let (host, mac, interface) = (String(fields[1].dropFirst().dropLast()), String(fields[3]), String(fields[5]))
+                guard fields.count >= 5 else { continue }
+                let legacy = fields[4] == "on" && fields.count >= 6 && fields[1].hasPrefix("(") && fields[1].hasSuffix(")")
+                let host = legacy ? String(fields[1].dropFirst().dropLast()) : String(fields[0])
+                let mac = String(fields[legacy ? 3 : 1])
+                let interface = String(fields[legacy ? 5 : 4])
                 guard let address = IPv4Address(host), !address.isMulticast,
                       interfaces.contains(interface), !mac.hasPrefix("("), mac != "ff:ff:ff:ff:ff:ff" else { continue }
                 let key = host + "|" + interface
                 let gateway = gatewayKeys.contains(key)
                 guard gateway || local.contains(where: { $0["interface"] == interface && sameIPv4Subnet(address, $0) }) else { continue }
-                var entry = ["host": host, "interface": interface, "mac": mac, "source": "ARP"]
+                let reachability = !legacy && (fields[2] == "expired" || fields[3] == "expired") ? "stale" : "cached"
+                var entry = ["host": host, "interface": interface, "mac": mac, "source": "ARP", "reachability": reachability]
                 if gateway {
                     entry["name"] = "Маршрутизатор"
                     entry["role"] = "gateway"
@@ -618,11 +635,13 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             let ndpOutput = String(decoding: ndp?.stdout ?? Data(), as: UTF8.self)
             for line in ndpOutput.split(separator: "\n").dropFirst() {
                 let fields = line.split(whereSeparator: \.isWhitespace)
-                guard fields.count >= 4, !fields[1].hasPrefix("("), fields[1].contains(":"),
+                guard fields.count >= 5, !fields[1].hasPrefix("("), fields[1].contains(":"),
                       fields[3] != "permanent", fields[3] != "expired", interfaces.contains(String(fields[2])),
                       let endpoint = fields[0].split(separator: "%", maxSplits: 1).first else { continue }
                 guard let address = IPv6Address(String(endpoint)), !address.isMulticast else { continue }
-                var entry = ["host": String(fields[0]), "interface": String(fields[2]), "mac": String(fields[1]), "source": "NDP"]
+                let reachability = fields[4] == "R" ? "reachable" : "stale"
+                var entry = ["host": String(fields[0]), "interface": String(fields[2]), "mac": String(fields[1]),
+                             "source": "NDP", "reachability": reachability]
                 let key = String(fields[0]) + "|" + String(fields[2])
                 if gatewayKeys.contains(key) {
                     entry["name"] = "Маршрутизатор"
@@ -634,7 +653,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             for gateway in gateways {
                 if let key = neighborKey(gateway), seen.insert(key).inserted { neighbors.append(gateway) }
             }
-            reply(id, ["neighbors": neighbors])
+            let snapshot = neighbors
+            DispatchQueue.main.async { [self] in
+                guard epoch == networkEpoch else { return }
+                neighborAddresses = Set(snapshot.filter { $0["reachability"] != nil }.compactMap { $0["host"] })
+                reply(id, ["neighbors": snapshot])
+            }
         }
     }
 
