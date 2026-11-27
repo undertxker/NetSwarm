@@ -66,6 +66,50 @@ struct OperationError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+struct LANProbeTarget {
+    let host: String
+    let interface: String
+}
+
+final class LANSearch {
+    private let lock = NSLock()
+    private var next = 0
+    private var cancelled = false
+    private var results: [[String: Any]] = []
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    private func target(in targets: [LANProbeTarget]) -> LANProbeTarget? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancelled, next < targets.count else { return nil }
+        defer { next += 1 }
+        return targets[next]
+    }
+
+    func run(_ targets: [LANProbeTarget], known: Set<String>) -> [[String: Any]] {
+        DispatchQueue.concurrentPerform(iterations: min(8, targets.count)) { _ in
+            while let target = target(in: targets) {
+                guard let result = try? runCommand(URL(fileURLWithPath: "/sbin/ping"),
+                    ["-n", "-b", target.interface, "-c", "1", "-t", "1", target.host], timeout: 2.5),
+                    result.status == 0 || (result.status == 2 && known.contains(target.host)) else { continue }
+                let outcome = result.status == 0 ? "reply" : "noReply"
+                let record: [String: Any] = ["host": target.host, "outcome": outcome,
+                    "detail": result.status == 0 ? "Получен ответ" : "Нет ответа на ping",
+                    "at": Date().timeIntervalSince1970 * 1000]
+                lock.lock()
+                results.append(record)
+                lock.unlock()
+            }
+        }
+        return results
+    }
+}
+
 struct LLDPSource {
     let host: String
     let version: String
@@ -336,6 +380,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private var firstNetworkPath = true
     private var networkEpoch = 0
     private var neighborAddresses = Set<String>()
+    private var lanSearch: LANSearch?
+    private var lanSearchOffset: UInt64 = 0
     private var lldpSources: [String: LLDPSource] = [:]
     private let links = ["client-r1", "r1-r2", "r2-r4", "r1-r3", "r3-r4", "r4-server"]
     private let nodes = ["client", "r1", "r2", "r3", "r4", "server"]
@@ -452,6 +498,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["ok": true])
         case "discover":
             readNeighbors(discovery?.services ?? [], epoch: networkEpoch, id: id)
+        case "searchLAN":
+            try searchLAN(id: id)
+        case "stopLANSearch":
+            stopLANSearch()
+            reply(id, ["ok": true])
         case "pingNeighbor":
             let host = field("host", in: data)
             let device = Device(id: UUID(), name: "Сосед", host: host, user: "", port: 22, web: nil)
@@ -534,6 +585,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 }
                 networkEpoch += 1
                 neighborAddresses.removeAll()
+                stopLANSearch()
+                lanSearchOffset = 0
                 lldpSources.removeAll()
                 if discovery != nil { discovery = Discovery() }
                 web.evaluateJavaScript("window.netSwarmNetworkChanged?.()", completionHandler: nil)
@@ -541,6 +594,70 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         }
         pathMonitor = monitor
         monitor.start(queue: DispatchQueue(label: "ru.netswarm.network-path"))
+    }
+
+    private func searchLAN(id: String) throws {
+        guard lanSearch == nil else { throw OperationError("Автопоиск уже запущен.") }
+        let targets = searchTargets(from: localAddresses())
+        guard !targets.isEmpty else { throw OperationError("Приватная локальная сеть IPv4 не найдена.") }
+        let search = LANSearch()
+        lanSearch = search
+        let known = neighborAddresses
+        probeQueue.async { [self] in
+            let results = search.run(targets, known: known)
+            DispatchQueue.main.async { [self] in
+                guard lanSearch === search else {
+                    reply(id, ["error": "Автопоиск остановлен."])
+                    return
+                }
+                lanSearch = nil
+                reply(id, ["results": results, "checked": targets.count])
+            }
+        }
+    }
+
+    private func stopLANSearch() {
+        lanSearch?.cancel()
+        lanSearch = nil
+    }
+
+    private func searchTargets(from local: [[String: String]]) -> [LANProbeTarget] {
+        let privateRanges: [ClosedRange<UInt64>] = [0x0A000000...0x0AFFFFFF, 0xAC100000...0xAC1FFFFF,
+            0xC0A80000...0xC0A8FFFF, 0xA9FE0000...0xA9FEFFFF]
+        func number(_ string: String?) -> UInt64? {
+            string.flatMap(IPv4Address.init(_:)).map { $0.rawValue.reduce(0) { ($0 << 8) | UInt64($1) } }
+        }
+        let own = Set(local.compactMap { number($0["host"]) })
+        var ranges: [(first: UInt64, size: UInt64, interface: String)] = []
+        var seen = Set<String>()
+        for entry in local {
+            guard let host = number(entry["host"]), let mask = number(entry["mask"]),
+                  let scope = privateRanges.first(where: { $0.contains(host) }), let interface = entry["interface"] else { continue }
+            let network = host & mask
+            let broadcast = network | (mask ^ 0xFFFFFFFF)
+            guard broadcast > network + 1, seen.insert("\(network)/\(mask)@\(interface)").inserted else { continue }
+            let first = max(network + 1, scope.lowerBound)
+            let last = min(broadcast - 1, scope.upperBound)
+            if first <= last { ranges.append((first, last - first + 1, interface)) }
+        }
+        let total = ranges.reduce(UInt64(0)) { $0 + $1.size }
+        guard total > 0 else { return [] }
+        let count = min(total, 254)
+        let start = lanSearchOffset % total
+        lanSearchOffset = (start + count) % total
+        return (0..<count).compactMap { step in
+            var offset = (start + step) % total
+            for range in ranges {
+                if offset < range.size {
+                    let address = range.first + offset
+                    if own.contains(address) { return nil }
+                    let host = [24, 16, 8, 0].map { String((address >> $0) & 255) }.joined(separator: ".")
+                    return LANProbeTarget(host: host, interface: range.interface)
+                }
+                offset -= range.size
+            }
+            return nil
+        }
     }
 
     private func runLab(_ arguments: [String], id: String) {
@@ -576,14 +693,20 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         probeQueue.async { [self] in
             do {
                 let command = URL(fileURLWithPath: device.ipv6 ? "/sbin/ping6" : "/sbin/ping")
-                let args = ["-n", "-c", "1"] + (device.ipv6 ? [] : ["-W", "1500"]) + [device.host]
-                let result = try runCommand(command, args, timeout: 5)
-                let output = String(decoding: result.stdout, as: UTF8.self)
-                let line = output.split(separator: "\n").first { $0.contains("time=") }
-                let detail = result.status == 0 ? (line.map(String.init) ?? "Получен ответ") : "Нет ответа на ping"
-                reply(id, ["ok": result.status == 0, "detail": detail])
+                let args = ["-n", "-c", "1"] + (device.ipv6 ? [] : ["-W", "1500", "-t", "2"]) + [device.host]
+                let result = try runCommand(command, args, timeout: device.ipv6 ? 15 : 5)
+                switch result.status {
+                case 0:
+                    let output = String(decoding: result.stdout, as: UTF8.self)
+                    let line = output.split(separator: "\n").first { $0.contains("time=") }
+                    reply(id, ["ok": true, "outcome": "reply", "detail": line.map(String.init) ?? "Получен ответ"])
+                case 2:
+                    reply(id, ["ok": false, "outcome": "noReply", "detail": "Нет ответа на ping"])
+                default:
+                    reply(id, ["ok": false, "outcome": "error", "detail": "Не удалось выполнить ping."])
+                }
             } catch {
-                reply(id, ["ok": false, "detail": error.localizedDescription])
+                reply(id, ["ok": false, "outcome": "error", "detail": error.localizedDescription])
             }
         }
     }
@@ -656,7 +779,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             let snapshot = neighbors
             DispatchQueue.main.async { [self] in
                 guard epoch == networkEpoch else { return }
-                neighborAddresses = Set(snapshot.filter { $0["reachability"] != nil }.compactMap { $0["host"] })
+                neighborAddresses.formUnion(snapshot.filter { $0["reachability"] != nil }.compactMap { $0["host"] })
                 reply(id, ["neighbors": snapshot])
             }
         }

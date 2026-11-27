@@ -82,6 +82,8 @@ h3 {font-size:15px}
 .device-result {font-size:12px;color:var(--mute)}
 .device-row .button {padding:4px 8px}
 .device-row .ssh {border-color:var(--mint);color:var(--mint)}
+.device-row.no-reply {border-color:var(--danger);background:#412b29}
+.device-row.no-reply .mono {color:var(--danger)}
 .section-heading {margin:34px 0 8px}
 .discovery-list {display:grid;gap:6px;max-height:220px;overflow:auto;list-style:none;margin:12px 0 0;padding:0}
 .discovery-list li {display:flex;gap:5px 14px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:7px 10px;background:var(--panel);border:1px solid var(--edge);border-radius:6px}
@@ -117,6 +119,9 @@ h3 {font-size:15px}
 .live-diagram .node.cached {border-color:#768985;background:#1c2829}
 .live-diagram .node.reachable {border-color:var(--mint)}
 .live-diagram .node.reachable small {color:var(--mint)}
+.live-diagram .node.no-reply {border-color:var(--danger);background:#412b29;color:var(--danger)}
+.live-diagram .node.no-reply small {color:var(--danger)}
+.live-diagram .node.no-reply.selected {outline-color:var(--danger)}
 .lan-filter {color:var(--mute);font-size:13px;display:flex;gap:6px;align-items:center}
 .live-diagram .link {height:24px}
 .live-diagram .link.route::after,.legend .route {border-color:#83d6f3;border-top-style:dashed}
@@ -201,10 +206,12 @@ h3 {font-size:15px}
     <div class="status">
       <span class="pill neutral" id="live-counts">Ожидание данных</span>
       <span class="meta" id="live-updated"></span>
+      <span class="meta" id="lan-search-status" role="status" hidden></span>
     </div>
     <div class="actions">
       <button type="button" class="button" id="start-lab" hidden>Запустить стенд</button>
       <button type="button" class="button" id="restore-lab" hidden>Восстановить стенд</button>
+      <label class="lan-filter" id="lan-search-option" hidden><input type="checkbox" id="auto-discover-lan">Автопоиск устройств</label>
       <label class="lan-filter" id="stale-filter" hidden><input type="checkbox" id="hide-stale">Скрыть устаревшие записи</label>
       <button type="button" class="button" id="refresh-live">Обновить</button>
     </div>
@@ -223,7 +230,7 @@ h3 {font-size:15px}
     <section class="surface panel live-panel" aria-label="Сведения об устройстве или кабеле">
       <label class="picker">Элемент карты<select id="live-picker"></select></label>
       <h2 id="live-selection"></h2>
-      <p class="meta" id="live-selection-state"></p>
+      <p class="meta" id="live-selection-state" role="status"></p>
       <ul class="live-ports" id="live-ports"></ul>
       <button type="button" class="button action" id="toggle-live" hidden></button>
       <button type="button" class="button action" id="open-node" hidden>Открыть терминал узла</button>
@@ -343,7 +350,7 @@ function nativeRequest(action, data={}) {
     const timer = setTimeout(() => {
       requests.delete(id);
       resolve({error:"Приложение не получило ответ вовремя."});
-    }, action==="start" ? 170000 : 65000);
+    }, action==="start" ? 170000 : action==="searchLAN" ? 120000 : 65000);
     requests.set(id,{resolve,timer});
     native.postMessage({id,action,data});
   });
@@ -535,6 +542,8 @@ let boardStructure = null;
 let hardware = {neighbors:[],sources:[],nodes:[],links:[]};
 let hardwareCheckedAt = null;
 const neighborProbes = new Map();
+const automaticProbes = new Map();
+const knownPingPeers = new Map();
 let hideStale = false;
 let liveRequest = null;
 const livePlural = new Intl.PluralRules("ru-RU");
@@ -544,6 +553,13 @@ function counted(value, forms) {
 }
 
 const neighborEvidence = {cached:"Запись в кэше",stale:"Устаревшая запись",reachable:"Связь недавно подтверждена"};
+
+function completedNeighborProbe(probe,result) {
+  const checkedAt=Date.now();
+  const answered=result.outcome==="reply" || result.outcome==="noReply";
+  return {...probe,busy:false,detail:result.detail || result.error,checkedAt,
+    outcome:answered ? result.outcome : probe.outcome,at:answered ? checkedAt : probe.at};
+}
 
 function limaBoard(snapshot) {
   if (!snapshot?.nodes) return {devices:[],cables:[]};
@@ -606,10 +622,19 @@ function lanBoard() {
     if (!peer.cacheEntries?.length) continue;
     const candidates=peer.cacheEntries.map(entry=>entry.host);
     peer.pingHost=candidates.find(host=>!host.includes(":")) ?? candidates[0];
-    const probe=neighborProbes.get(peer.id);
-    if (probe?.host===peer.pingHost) peer.probe=probe;
+    knownPingPeers.set(peer.pingHost,{id:peer.id,name:peer.name});
+    const previous=neighborProbes.get(peer.id);
+    const manual=previous?.host===peer.pingHost ? previous : null;
+    const automatic=automaticProbes.get(peer.pingHost);
+    peer.probe=automatic && !manual?.busy && automatic.at>(manual?.at ?? 0) ? automatic : manual;
+    if (peer.probe?.outcome==="noReply") {
+      peer.noReply=true;
+      peer.caption="Нет ответа на ping";
+      peer.detail="Нет ответа на ping от "+peer.pingHost;
+      continue;
+    }
     if (peer.gateway || peer.local || peer.state!==null) continue;
-    const checked=peer.probe?.ok && Date.now()-peer.probe.at<30000;
+    const checked=peer.probe?.outcome==="reply" && Date.now()-peer.probe.at<(peer.probe.automatic ? 90000 : 30000);
     const reachable=peer.cacheEntries.some(entry=>entry.reachability==="reachable");
     peer.reachable=Boolean(checked || reachable);
     peer.stale=!peer.reachable && peer.cacheEntries.every(entry=>entry.reachability==="stale");
@@ -619,6 +644,20 @@ function lanBoard() {
       ? "Устаревшая запись в таблице Mac" : "Запись в таблице Mac. Доступность неизвестна.";
   }
   const byID = new Map(devices.map(device=>[device.id,device]));
+  const lastChecks=new Map(neighborProbes);
+  for (const [host,probe] of automaticProbes) {
+    const known=knownPingPeers.get(host);
+    if (known && probe.at>(lastChecks.get(known.id)?.at ?? 0)) {
+      lastChecks.set(known.id,{...probe,name:known.name});
+    }
+  }
+  for (const [id,probe] of lastChecks) {
+    if (probe.outcome!=="noReply" || byID.has(id) || addresses.has(probe.host)) continue;
+    const known=knownPingPeers.get(probe.host);
+    if (known && known.id!==id) continue;
+    devices.push({id,name:probe.name || probe.host,host:probe.host,pingHost:probe.host,probe,noReply:true,
+      caption:"Нет ответа на ping",detail:"Нет ответа на ping от "+probe.host});
+  }
   const cables = hardware.links.map(link=>({...link,name:byID.get(link.a).name+" — "+byID.get(link.b).name,state:true,kind:"lldp"}));
   const mac = byID.get("local-mac");
   const localInterfaces = new Set(local.map(info=>info.interface));
@@ -726,6 +765,8 @@ function renderLive() {
   byId("lan-route-key").hidden=isLima;
   byId("lan-neighbor-key").hidden=isLima;
   byId("stale-filter").hidden=isLima;
+  byId("lan-search-option").hidden=isLima;
+  byId("lan-search-status").hidden=isLima || !autoDiscoverLAN;
   byId("start-lab").hidden = !mac || !isLima || !live || liveBoard.devices.some(device=>device.running);
   byId("start-lab").disabled = labBusy;
   byId("refresh-live").disabled = isLima && (labBusy || liveRequest===generation);
@@ -800,8 +841,10 @@ function renderLive() {
     button.classList.toggle("unknown",item.state==null);
     button.classList.toggle("cached",!!item.cached);
     button.classList.toggle("reachable",!!item.reachable);
+    button.classList.toggle("no-reply",!!item.noReply);
     button.classList.toggle("selected",item===selectedItem);
     button.setAttribute("aria-pressed",String(item===selectedItem));
+    if (!("a" in item)) button.setAttribute("aria-label",item.noReply ? item.name+" · нет ответа на ping" : item.name);
   }
   if (!items.length) {
     const empty=document.createElement("p");
@@ -817,6 +860,7 @@ function renderLive() {
       : {route:"Маршрут через шлюз из таблицы Mac",neighbor:"Запись о соседе в таблице Mac",lldp:"Кабель обнаружен по LLDP"}[selectedItem.kind]
       : selectedItem.detail
     : "Нажми на устройство или кабель на карте.";
+  byId("live-selection-state").classList.toggle("failed",!!selectedItem?.noReply);
   const rows = selectedItem ? liveDetails(selectedItem,cable,isLima) : [];
   const details=byId("live-ports");
   const detailsSignature=JSON.stringify(rows);
@@ -865,7 +909,8 @@ function liveDetails(item,cable,isLima) {
     return [host.name,port];
   });
   return [...(item.host ? [["Адрес",item.host]] : []),...(item.mac ? [["MAC",item.mac]] : []),
-    ...(item.probe && !item.probe.busy ? [["Проверка · "+new Date(item.probe.at).toLocaleTimeString("ru-RU"),item.probe.detail]] : []),
+    ...(item.probe && !item.probe.busy ? [[(item.probe.automatic ? "Автопроверка" : "Проверка")+" · "+
+      new Date(item.probe.checkedAt).toLocaleTimeString("ru-RU"),item.probe.detail]] : []),
     ...(item.observations ?? []).map(entry=>["Наблюдение",entry]),
     ...liveBoard.cables.filter(link=>link.a===item.id || link.b===item.id).map(link=>{
       const side=link.a===item.id ? 0 : 1;
@@ -892,12 +937,12 @@ byId("hide-stale").addEventListener("change",event=>{
 byId("ping-peer").addEventListener("click",async()=>{
   const item=currentLiveItem();
   if (!item?.pingHost || item.probe?.busy) return;
-  const probe={host:item.pingHost,busy:true};
+  const probe={...item.probe,host:item.pingHost,name:item.name,busy:true,automatic:false};
   neighborProbes.set(item.id,probe);
   render();
   const result=await nativeRequest("pingNeighbor",{host:probe.host});
   if (neighborProbes.get(item.id)!==probe) return;
-  neighborProbes.set(item.id,{host:probe.host,ok:result.ok,detail:result.detail || result.error,at:Date.now()});
+  neighborProbes.set(item.id,completedNeighborProbe(probe,result));
   render();
 });
 for (const button of document.querySelectorAll("[data-live-source]")) {
@@ -1012,7 +1057,8 @@ function renderDevices() {
     endpoint.textContent = device.user ? device.user+"@"+host+":"+device.port : host;
     const status = document.createElement("p");
     const result = deviceResults.get(device.id);
-    status.className = "device-result"+(result?.ok===true?" confirmed":result?.ok===false?" failed":"");
+    row.classList.toggle("no-reply",result?.outcome==="noReply");
+    status.className = "device-result"+(result?.outcome==="reply"?" confirmed":result?.outcome==="noReply"?" failed":"");
     status.textContent = result?.detail ?? "";
     entry.append(title,endpoint,status);
     const actions = document.createElement("div");
@@ -1029,13 +1075,23 @@ function renderDevices() {
       button.setAttribute("aria-label",title+" · "+device.name);
       if (action==="ping") button.disabled = Boolean(result?.busy);
       button.addEventListener("click",async()=>{
+        let ping,neighbor,previous,epoch;
         if (action==="ping") {
-          deviceResults.set(device.id,{busy:true,detail:"Проверка…"});
+          ping={...deviceResults.get(device.id),busy:true,detail:"Проверка…"};
+          deviceResults.set(device.id,ping);
+          neighbor=liveSource==="lan" && liveBoard.devices.find(item=>item.pingHost===device.host);
+          previous=neighbor ? neighborProbes.get(neighbor.id) : undefined;
+          epoch=discoveryGeneration;
           renderDevices();
         }
         const response = await nativeRequest(action,{device:device.id});
         if (action==="ping") {
-          deviceResults.set(device.id,{ok:response.ok,detail:response.detail || response.error});
+          if (deviceResults.get(device.id)!==ping) return;
+          deviceResults.set(device.id,completedNeighborProbe(ping,response));
+          if (neighbor && epoch===discoveryGeneration && !previous?.busy && neighborProbes.get(neighbor.id)===previous) {
+            neighborProbes.set(neighbor.id,completedNeighborProbe({...previous,host:device.host,name:neighbor.name},response));
+            render();
+          }
           renderDevices();
         } else if (action==="removeDevice") {
           deviceResults.delete(device.id);
@@ -1069,6 +1125,38 @@ let discoveryActive = false;
 let lldpTimer = null;
 let lldpGeneration = 0;
 let lldpListSignature = null;
+let autoDiscoverLAN = false;
+let lanSearchGeneration = 0;
+let lanSearchTimer = null;
+let lanSearchRunning = false;
+
+async function runLANSearch(id) {
+  if (!autoDiscoverLAN || !discoveryActive) return;
+  lanSearchRunning=true;
+  const status=byId("lan-search-status");
+  status.textContent="Идёт поиск в локальной сети…";
+  const result=await nativeRequest("searchLAN");
+  if (id!==lanSearchGeneration || !discoveryActive) return;
+  lanSearchRunning=false;
+  if (result.error) status.textContent=result.error;
+  else {
+    for (const check of result.results) {
+      automaticProbes.set(check.host,{...check,checkedAt:check.at,automatic:true});
+    }
+    const replies=result.results.filter(check=>check.outcome==="reply").length;
+    status.textContent="Проверено "+result.checked+" адресов · Ответили "+replies;
+    restartDiscoveryPoll();
+    render();
+  }
+  lanSearchTimer=setTimeout(()=>runLANSearch(id),45000);
+}
+function updateLANSearch() {
+  const id=++lanSearchGeneration;
+  clearTimeout(lanSearchTimer);
+  if (lanSearchRunning) nativeRequest("stopLANSearch");
+  lanSearchRunning=false;
+  if (autoDiscoverLAN && discoveryActive) runLANSearch(id);
+}
 
 async function pollDiscovery(id) {
   const result=await nativeRequest("discover");
@@ -1137,12 +1225,25 @@ function updateDiscovery() {
   } else {
     nativeRequest("stopDiscovery");
   }
+  updateLANSearch();
 }
+byId("auto-discover-lan").addEventListener("change",event=>{
+  autoDiscoverLAN=event.target.checked;
+  updateLANSearch();
+  render();
+});
 window.netSwarmNetworkChanged=()=>{
   hardware={neighbors:[],sources:[],nodes:[],links:[]};
   hardwareCheckedAt=null;
   neighborProbes.clear();
+  automaticProbes.clear();
+  knownPingPeers.clear();
+  deviceResults.clear();
+  autoDiscoverLAN=false;
+  byId("auto-discover-lan").checked=false;
+  updateLANSearch();
   if (discoveryActive) {
+    renderDevices();
     render();
     restartDiscoveryPoll();
   }
