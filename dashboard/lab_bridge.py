@@ -1,4 +1,4 @@
-"""Read and operate the six nodes of the NetSwarm lab from inside Linux."""
+"""Observe the NetSwarm topology and control the built-in experiment from Linux."""
 
 import fcntl
 import json
@@ -78,34 +78,83 @@ def observed_links(interfaces):
     return sorted(observed)
 
 
+def ipv4_addresses(name):
+    result = run("docker", "exec", container(name), "ip", "-o", "-4", "addr", "show")
+    addresses = {}
+    if result.returncode == 0:
+        for port, address in re.findall(r"^\d+:\s+([^ @]+)(?:@\S+)?\s+inet\s+(\S+)", result.stdout, re.M):
+            addresses.setdefault(name + ":" + port, []).append(address)
+    return addresses
+
+
+def observed_route(links, ports, addresses):
+    source, target = "client", "10.77.4.2"
+    peers = {local: remote for a, b in links for local, remote in ((a, b), (b, a))}
+    current = source
+    visited = []
+    hops = []
+    while current not in visited:
+        visited.append(current)
+        if any(address.split("/")[0] == target for port, values in addresses.items()
+               if port.startswith(current + ":") for address in values):
+            return {"nodes": visited, "links": hops, "target": target}
+        if not any(port.startswith(current + ":") for port in peers):
+            break
+        result = run("docker", "exec", container(current), "ip", "-4", "route", "get", target)
+        if result.returncode:
+            break
+        egress = re.search(r"\bdev (\S+)", result.stdout)
+        local = current + ":" + egress.group(1) if egress else None
+        remote = peers.get(local)
+        if not remote or not ports.get(local) or not ports.get(remote):
+            break
+        via = re.search(r"\bvia (\S+)", result.stdout)
+        if via and via.group(1) not in {address.split("/")[0] for address in addresses.get(remote, [])}:
+            break
+        hops.append(sorted((local, remote)))
+        current = remote.split(":", 1)[0]
+    return None
+
+
 def snapshot():
     states = node_state()
     prefix = container("")
     names = {key[len(prefix):] for key in states if key.startswith(prefix) and NODE_NAME.fullmatch(key[len(prefix):])}
-    nodes = {name: states.get(container(name), (None, None))[0] == "running" for name in sorted(names | set(NODES))}
-    if not any(nodes.values()):
-        raise RuntimeError("Стенд не запущен. Нажми «Запустить стенд» в приложении.")
-    ports, admin_ports, interfaces = {}, {}, {}
+    nodes = {name: states[container(name)][0] == "running" for name in sorted(names)}
+    ports, admin_ports, interfaces, addresses = {}, {}, {}, {}
+    unreadable = []
     for name, running in nodes.items():
         if not running:
             continue
-        interfaces.update(inspect_ports(name))
+        try:
+            observed = inspect_ports(name)
+            if not observed:
+                unreadable.append(name)
+            interfaces.update(observed)
+            addresses.update(ipv4_addresses(name))
+        except subprocess.TimeoutExpired:
+            unreadable.append(name)
     for port, (flags, _, _) in interfaces.items():
         admin_ports[port] = "UP" in flags
         ports[port] = admin_ports[port] and "LOWER_UP" in flags
-    route = run("docker", "exec", container("r1"), "ip", "-4", "route", "get", "10.77.4.2")
-    health = run("docker", "exec", container("client"), "python", "/app/probe.py", "watch",
-                 "--target", "10.77.4.2", "--count", "1", "--require-success")
+    links = observed_links(interfaces)
+    route, probe = None, None
     try:
-        probe = json.loads(health.stdout)
-    except ValueError:
-        probe = None
-    hop = re.search(r"\bvia (\d+\.\d+\.\d+\.\d+)", route.stdout)
+        route = observed_route(links, ports, addresses)
+    except subprocess.TimeoutExpired:
+        pass
+    if nodes.get("client"):
+        try:
+            health = run("docker", "exec", container("client"), "python", "/app/probe.py", "watch",
+                         "--target", "10.77.4.2", "--count", "1", "--require-success")
+            probe = json.loads(health.stdout)
+        except (ValueError, subprocess.TimeoutExpired):
+            pass
     state = experiment_state(states)
     return {"nodes": nodes, "ports": ports, "adminPorts": admin_ports,
             "controls": {kind: state[kind] for kind in ("links", "nodes", "manualPorts")},
-            "extraNodes": sorted(names.difference(NODES)), "observedLinks": observed_links(interfaces),
-            "nextHop": hop.group(1) if hop else None, "probe": probe,
+            "observedLinks": links, "addresses": addresses, "unreadable": sorted(set(unreadable)),
+            "route": route, "probe": probe,
             "checkedAt": datetime.now(timezone.utc).isoformat()}
 
 

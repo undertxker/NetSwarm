@@ -66,6 +66,171 @@ struct OperationError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+struct LLDPSource {
+    let host: String
+    let version: String
+    let user: String
+    let auth: String
+    let privacy: String
+    let community: String
+
+    var isValid: Bool {
+        guard IPv4Address(host) != nil else { return false }
+        if version == "2c" { return Self.validSecret(community, minimum: 1) }
+        return version == "3" && user.range(of: #"^[A-Za-z0-9_.@-]{1,32}$"#, options: .regularExpression) != nil &&
+            Self.validSecret(auth, minimum: 8) && Self.validSecret(privacy, minimum: 8)
+    }
+
+    private static func validSecret(_ text: String, minimum: Int) -> Bool {
+        (minimum...128).contains(text.utf8.count) &&
+            text.utf8.allSatisfy { (33...126).contains($0) && ![34, 35, 39, 92].contains($0) }
+    }
+
+    var configuration: String {
+        if version == "2c" { return "defCommunity " + community + "\n" }
+        return ["defSecurityName " + user, "defSecurityLevel authPriv", "defAuthType SHA", "defPrivType AES",
+                "defAuthPassphrase " + auth, "defPrivPassphrase " + privacy].joined(separator: "\n") + "\n"
+    }
+}
+
+struct LLDPReport {
+    let host: String
+    let nodes: [[String: String]]
+    let links: [[String: Any]]
+    let error: String?
+}
+
+enum LLDP {
+    static let root = ".1.0.8802.1.1.2.1"
+
+    static func read(_ source: LLDPSource) -> LLDPReport {
+        do {
+            let fm = FileManager.default
+            let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? fm.removeItem(at: folder) }
+            let configuration = folder.appendingPathComponent("snmp.conf")
+            try Data(source.configuration.utf8).write(to: configuration)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configuration.path)
+            var environment = ProcessInfo.processInfo.environment
+            environment["SNMPCONFPATH"] = folder.path
+            environment["SNMP_PERSISTENT_DIR"] = folder.path
+            environment["MIBS"] = ""
+            let output = try runCommand(URL(fileURLWithPath: "/usr/bin/snmpbulkwalk"),
+                                        ["-v", source.version, "-Onx", "-t", "1", "-r", "0",
+                                         "udp:" + source.host + ":161", root], environment: environment, timeout: 4)
+            guard output.status == 0 else {
+                throw OperationError("SNMP не ответил или отклонил запрос.")
+            }
+            return try parse(String(decoding: output.stdout, as: UTF8.self), host: source.host)
+        } catch {
+            return LLDPReport(host: source.host, nodes: [], links: [], error: error.localizedDescription)
+        }
+    }
+
+    private static func values(_ output: String) -> [String: String] {
+        var entries: [String: String] = [:]
+        var key: String?
+        for line in output.split(separator: "\n") {
+            if let separator = line.range(of: " = "), line.hasPrefix(root + ".") {
+                let oid = String(line[..<separator.lowerBound].dropFirst(root.count + 1))
+                key = oid
+                entries[oid] = String(line[separator.upperBound...])
+            } else if let key, entries[key]?.hasPrefix("Hex-STRING:") == true,
+                      line.first?.isWhitespace == true {
+                entries[key]?.append(" " + line.trimmingCharacters(in: .whitespaces))
+            }
+        }
+        return entries
+    }
+
+    private static func bytes(_ value: String?) -> [UInt8]? {
+        guard let value, value.hasPrefix("Hex-STRING:") else { return nil }
+        let parts = value.dropFirst("Hex-STRING:".count).split(whereSeparator: \.isWhitespace)
+        let bytes = parts.compactMap { UInt8($0, radix: 16) }
+        return bytes.count == parts.count && !bytes.isEmpty ? bytes : nil
+    }
+
+    private static func text(_ value: String?) -> String? {
+        let decoded: String
+        if let bytes = bytes(value) {
+            decoded = String(decoding: bytes, as: UTF8.self)
+        } else if let value, value.hasPrefix("STRING:") {
+            decoded = value.dropFirst("STRING:".count).trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+        } else {
+            return nil
+        }
+        let clean = String(decoded.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+            .trimmingCharacters(in: .whitespaces)
+        return clean.isEmpty ? nil : String(clean.prefix(120))
+    }
+
+    private static func node(_ raw: String?, subtype: String?, name: String?) -> [String: String]? {
+        guard let data = bytes(raw) ?? text(raw).map({ Array($0.utf8) }) else { return nil }
+        let kind = subtype?.split(separator: " ").last.map(String.init) ?? ""
+        let hex = data.map { String(format: "%02x", Int($0)) }.joined(separator: ":")
+        var node = ["id": "lldp:" + kind + ":" + hex, "name": name ?? (kind == "4" ? hex : text(raw) ?? hex)]
+        if kind == "4" && data.count == 6 { node["mac"] = hex }
+        return node
+    }
+
+    private static func port(_ raw: String?, subtype: String?) -> String? {
+        if subtype?.split(separator: " ").last == "3", let data = bytes(raw) {
+            return data.map { String(format: "%02x", Int($0)) }.joined(separator: ":")
+        }
+        return text(raw)
+    }
+
+    static func parse(_ output: String, host: String) throws -> LLDPReport {
+        let entries = values(output)
+        guard var local = node(entries["3.2.0"], subtype: entries["3.1.0"], name: text(entries["3.3.0"]) ?? host),
+              let localID = local["id"] else {
+            throw OperationError("Устройство не вернуло идентификатор LLDP-MIB.")
+        }
+        local["host"] = host
+        var nodes: [[String: String]] = [local]
+        var links: [[String: Any]] = []
+        let chassisPrefix = "4.1.1.5."
+        for key in entries.keys.sorted() where key.hasPrefix(chassisPrefix) {
+            let row = String(key.dropFirst(chassisPrefix.count))
+            let index = row.split(separator: ".")
+            guard index.count == 3,
+                  let remote = node(entries[key], subtype: entries["4.1.1.4." + row], name: text(entries["4.1.1.9." + row])),
+                  let remoteID = remote["id"], localID != remoteID,
+                  let remotePort = port(entries["4.1.1.7." + row], subtype: entries["4.1.1.6." + row]) else { continue }
+            let portNumber = String(index[1])
+            let localPort = port(entries["3.7.1.3." + portNumber], subtype: entries["3.7.1.2." + portNumber])
+                ?? "LLDP-порт " + portNumber
+            nodes.append(remote)
+            links.append(["a": localID, "b": remoteID, "ports": [localPort, remotePort]])
+        }
+        return LLDPReport(host: host, nodes: nodes, links: links, error: nil)
+    }
+
+    static func topology(_ reports: [LLDPReport]) -> [String: Any] {
+        var nodes: [String: [String: String]] = [:]
+        var cables: [String: [String: Any]] = [:]
+        var sources: [[String: String]] = []
+        for report in reports {
+            sources.append(["host": report.host, "status": report.error ?? "Связей LLDP: \(report.links.count)"])
+            for node in report.nodes {
+                guard let id = node["id"] else { continue }
+                if nodes[id] == nil || node["host"] != nil { nodes[id] = node }
+            }
+            for cable in report.links {
+                guard let a = cable["a"] as? String, let b = cable["b"] as? String,
+                      let ports = cable["ports"] as? [String], ports.count == 2 else { continue }
+                let ordered = a < b ? [a, ports[0], b, ports[1]] : [b, ports[1], a, ports[0]]
+                guard let encoded = try? JSONEncoder().encode(ordered) else { continue }
+                let id = "lldp-cable:" + String(decoding: encoded, as: UTF8.self)
+                cables[id] = ["id": id, "a": ordered[0], "b": ordered[2], "ports": [ordered[1], ordered[3]]]
+            }
+        }
+        return ["nodes": nodes.keys.sorted().compactMap { nodes[$0] },
+                "links": cables.keys.sorted().compactMap { cables[$0] }, "sources": sources]
+    }
+}
+
 final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     private var browsers: [NetServiceBrowser] = []
     private var found: [String: NetService] = [:]
@@ -88,9 +253,20 @@ final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     var services: [[String: String]] {
         found.values.compactMap { service in
             guard let host = service.hostName else { return nil }
-            return ["host": host, "name": service.name, "type": service.type,
+            let addresses = (service.addresses ?? []).compactMap(Self.numericAddress)
+            return ["host": host, "name": service.name, "type": service.type, "addresses": addresses.joined(separator: ","),
                     "port": String(service.port), "source": "Bonjour"]
         }
+    }
+
+    private static func numericAddress(_ address: Data) -> String? {
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let result = address.withUnsafeBytes { bytes -> Int32 in
+            guard let base = bytes.baseAddress, bytes.count >= MemoryLayout<sockaddr>.size else { return EAI_FAIL }
+            return getnameinfo(base.assumingMemoryBound(to: sockaddr.self), socklen_t(bytes.count),
+                               &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+        }
+        return result == 0 ? String(cString: host) : nil
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
@@ -156,6 +332,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private let deviceKey = "netSwarmDevices"
     private let simulationKey = "netSwarmSimulation"
     private var discovery: Discovery?
+    private var lldpSources: [String: LLDPSource] = [:]
     private let links = ["client-r1", "r1-r2", "r2-r4", "r1-r3", "r3-r4", "r4-server"]
     private let nodes = ["client", "r1", "r2", "r3", "r4", "server"]
     private var devices: [Device] = []
@@ -269,6 +446,28 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["ok": true])
         case "discover":
             readNeighbors(discovery?.services ?? [], id: id)
+        case "addLLDP":
+            let source = LLDPSource(host: field("host", in: data), version: field("version", in: data),
+                                    user: field("user", in: data), auth: data["auth"] as? String ?? "",
+                                    privacy: data["privacy"] as? String ?? "", community: data["community"] as? String ?? "")
+            guard source.isValid else {
+                let message = source.version == "2c" ? "Проверь IPv4 и строку community без пробелов, кавычек, # и обратной косой черты."
+                    : "Проверь IPv4, имя пользователя и ключи SNMP. Используй пароли от 8 символов без пробелов, кавычек, # и обратной косой черты."
+                throw OperationError(message)
+            }
+            guard lldpSources.count < 8 || lldpSources[source.host] != nil else {
+                throw OperationError("Можно подключить до восьми источников LLDP.")
+            }
+            lldpSources[source.host] = source
+            reply(id, ["ok": true])
+        case "removeLLDP":
+            lldpSources.removeValue(forKey: field("host", in: data))
+            reply(id, ["ok": true])
+        case "lldp":
+            let sources = lldpSources.values.sorted { $0.host < $1.host }
+            probeQueue.async { [self] in
+                reply(id, LLDP.topology(sources.map(LLDP.read)))
+            }
         case "addDevice":
             let device = Device(id: UUID(), name: field("name", in: data), host: field("host", in: data),
                                 user: field("user", in: data), port: Int(field("port", in: data)) ?? 0,

@@ -76,11 +76,8 @@ h3 {font-size:15px}
 .device-form input,.device-form select {width:100%;min-width:0;height:36px;background:var(--base);color:var(--text);border:1px solid #50605f;border-radius:5px;padding:6px 8px;font:inherit}
 .device-form button {color:var(--ink);background:var(--mint);font-weight:650}
 .device-feedback {min-height:23px;margin:8px 0;color:var(--mute);overflow-wrap:anywhere}
-.device-map {display:grid;grid-template-columns:143px minmax(0,1fr);align-items:start;gap:28px;margin-top:12px}
-.map-origin {border-color:var(--mint);padding:13px 15px}
 .device-list {display:grid;gap:9px;padding:0;margin:0;list-style:none}
 .device-row {position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;justify-content:space-between;padding:10px 12px}
-.device-row::before {content:'';position:absolute;right:100%;width:29px;top:22px;border-top:1px solid #607672}
 .device-entry {min-width:0;overflow-wrap:anywhere}
 .device-result {font-size:12px;color:var(--mute)}
 .device-row .button {padding:4px 8px}
@@ -110,12 +107,30 @@ h3 {font-size:15px}
 .editor-check {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:end}
 .editor-check button {min-height:36px}
 .editor-result {overflow-wrap:anywhere}
+.live-heading {display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
+.live-heading .mode {margin-top:4px}
+.live-scroll {overflow:auto;max-height:590px;margin:0 -2px;padding:2px}
+.live-diagram {height:auto;min-height:228px}
+.live-diagram .node {min-width:92px;max-width:130px;padding:7px 9px;display:block;overflow:hidden}
+.live-diagram .node strong,.live-diagram .node small {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.live-diagram .node small {margin-top:2px}
+.live-diagram .link {height:24px}
+.live-empty {display:grid;place-items:center;min-height:228px;padding:25px;text-align:center;color:var(--mute)}
+.live-panel .meta {overflow-wrap:anywhere}
+.live-ports {list-style:none;margin:0;padding:0;display:grid;gap:7px;max-height:245px;overflow:auto}
+.live-ports li {border-top:1px solid var(--edge);padding-top:7px;overflow-wrap:anywhere}
+.live-ports li small {display:block;color:var(--mute)}
+.live-form {padding:12px 14px}
+.live-form summary {cursor:pointer}
+.lldp-form {margin:12px 0 0;grid-template-columns:repeat(auto-fit,minmax(143px,1fr))}
+.lldp-sources {margin:8px 0 0;padding:0;list-style:none}
+.lldp-sources li {display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--edge);padding:7px 0}
 .editor-empty {position:absolute;inset:42% 10% auto;text-align:center;color:var(--mute);pointer-events:none}
 .editor-note {font-size:13px;color:var(--mute);min-height:19px;margin-top:9px}
 .confirmed {color:var(--mint)}
 .failed {color:var(--danger)}
 @media(max-width:760px) {.layout {grid-template-columns:1fr}.diagram {height:260px}}
-@media(max-width:760px) {.device-form {grid-template-columns:1fr 1fr}.device-map {grid-template-columns:95px minmax(0,1fr)}}
+@media(max-width:760px) {.device-form {grid-template-columns:1fr 1fr}}
 @media(max-width:760px) {.editor-grid {grid-template-columns:1fr}.editor-diagram {height:310px}}
 @media(max-width:520px) {.editor-check {grid-template-columns:1fr 1fr}.editor-check button {grid-column:1/-1}}
 @media(max-width:460px) {.wrap {padding-inline:11px}.graph {padding:6px}.node {min-width:43px;padding:4px}.node strong {font-size:13px}.node small {font-size:10px}.diagram {height:230px}.mode button {padding:7px 8px}}
@@ -140,7 +155,6 @@ h3 {font-size:15px}
       <span id="route" class="mono"></span>
     </div>
     <div class="actions">
-      <button type="button" class="button" id="start-lab" hidden>Запустить стенд</button>
       <button type="button" class="button" id="reset">Восстановить всё</button>
     </div>
   </div>
@@ -159,7 +173,6 @@ h3 {font-size:15px}
       <p class="meta" id="selection-type"></p>
       <p id="selection-state"></p>
       <button type="button" class="button action" id="toggle"></button>
-      <button type="button" class="button action" id="open-node" hidden>Открыть терминал узла</button>
       <hr>
       <h3>Проверка связи</h3>
       <p id="probe" class="meta"></p>
@@ -169,16 +182,68 @@ h3 {font-size:15px}
     <h2>Журнал</h2>
     <ol id="events"></ol>
   </section>
-  <section id="lima-observed" hidden>
-    <h2 class="section-heading">Обнаружено в Lima</h2>
-    <p class="sub">Пары интерфейсов, подтверждённые Linux. Дополнительные контейнеры стенда появляются здесь.</p>
-    <ul id="lima-inventory" class="discovery-list" aria-label="Наблюдаемые кабели и контейнеры"></ul>
+</main>
+<main id="live-page" hidden>
+  <div class="live-heading">
+    <div><h1>Сетевой стенд</h1><p class="sub" id="live-description"></p></div>
+    <div class="mode" role="group" aria-label="Источник топологии">
+      <button type="button" data-live-source="lima" aria-pressed="true">Стенд Lima</button>
+      <button type="button" data-live-source="lan" aria-pressed="false" hidden>Локальная сеть Mac</button>
+    </div>
+  </div>
+  <div class="bar">
+    <div class="status">
+      <span class="pill neutral" id="live-counts">Ожидание данных</span>
+      <span class="meta" id="live-updated"></span>
+    </div>
+    <div class="actions">
+      <button type="button" class="button" id="start-lab" hidden>Запустить стенд</button>
+      <button type="button" class="button" id="restore-lab" hidden>Восстановить стенд</button>
+      <button type="button" class="button" id="refresh-live">Обновить</button>
+    </div>
+  </div>
+  <div class="layout">
+    <section class="surface graph" aria-label="Действительная топология сети">
+      <div class="live-scroll" id="live-scroll"><div id="live-diagram" class="diagram live-diagram"></div></div>
+      <div class="legend">
+        <span id="live-route-key"><i class="active"></i>Маршрут Linux</span>
+        <span><i></i>Подтверждённая связь</span>
+        <span id="live-down-key"><i class="down"></i>Канал отключён</span>
+      </div>
+    </section>
+    <section class="surface panel live-panel" aria-label="Сведения об устройстве или кабеле">
+      <label class="picker">Элемент карты<select id="live-picker"></select></label>
+      <h2 id="live-selection"></h2>
+      <p class="meta" id="live-selection-state"></p>
+      <ul class="live-ports" id="live-ports"></ul>
+      <button type="button" class="button action" id="toggle-live" hidden></button>
+      <button type="button" class="button action" id="open-node" hidden>Открыть терминал узла</button>
+      <button type="button" class="button action" id="configure-peer" hidden>Настроить подключение</button>
+    </section>
+  </div>
+  <section class="log" id="live-diagnostics">
+    <h2>Путь и проверка связи</h2>
+    <p class="sub mono" id="live-route"></p>
+    <p class="sub" id="live-probe"></p>
+    <ol id="live-events" aria-label="События стенда"></ol>
   </section>
   <section id="device-page" hidden>
-  <h2 class="section-heading">Устройства в сети Mac</h2>
-  <p class="sub">Автообновление видимых соседей по ARP, NDP и Bonjour. Списки показывают обнаруженные адреса и сервисы.</p>
+  <h2 class="section-heading">Данные о кабелях</h2>
+  <p class="sub">ARP, NDP и Bonjour показывают, какие адреса видит Mac. Пары портов для карты дают устройства с LLDP.</p>
+  <details class="surface live-form">
+    <summary>Добавить источник LLDP по SNMP</summary>
+    <form id="lldp-form" class="device-form lldp-form" autocomplete="off">
+      <label>IPv4 устройства<input name="host" placeholder="192.168.1.10" required></label>
+      <label>SNMP<select name="version"><option value="3">v3 SHA/AES</option><option value="2c">v2c</option></select></label>
+      <label data-snmp="3">Имя пользователя<input name="user" maxlength="32"></label>
+      <label data-snmp="3">Пароль SHA<input name="auth" type="password"></label>
+      <label data-snmp="3">Пароль AES<input name="privacy" type="password"></label>
+      <label data-snmp="2c" hidden>Community для чтения<input name="community" type="password"></label>
+      <button type="submit" class="button">Добавить источник</button>
+    </form>
+  </details>
   <p id="discovery-status" class="device-feedback" role="status"></p>
-  <ul id="discovery-list" class="discovery-list" aria-label="Обнаруженные соседи Mac"></ul>
+  <ul id="lldp-sources" class="lldp-sources"></ul>
   <h3 class="section-heading">Сохранённые подключения</h3>
   <p class="sub">Добавь адрес устройства в тестовой сети для ping, SSH или входа в его веб-интерфейс.</p>
   <form id="device-form" class="surface device-form">
@@ -190,10 +255,7 @@ h3 {font-size:15px}
     <button type="submit" class="button">Добавить</button>
   </form>
   <p id="device-feedback" class="device-feedback" role="status"></p>
-  <div class="device-map" aria-label="Устройства, добавленные на этом Mac">
-    <div class="surface map-origin"><strong>Этот Mac</strong></div>
     <ul id="device-list" class="device-list"></ul>
-  </div>
   </section>
 </main>
 <main id="editor-page" class="editor" hidden>
@@ -304,7 +366,6 @@ let timer = null;
 let generation = 0;
 let lastLive = null;
 let labBusy = false;
-let lastLimaInventory = null;
 const mac = Boolean(native);
 const localServer = location.protocol === "http:" || location.protocol === "https:";
 
@@ -312,27 +373,10 @@ function label(id) {
   const item = links[id];
   return item ? nodes[item.a].label + " — " + nodes[item.b].label : nodes[id].label;
 }
+
 function linkState(id) {
-  const item = links[id];
-  if (mode === "demo") return !down.has(id) && !down.has(item.a) && !down.has(item.b);
-  if (!live || live.error) return null;
-  if (live.nodes[item.a] === false || live.nodes[item.b] === false) return false;
-  const ports = item.ports.map(port => live.ports[port]);
-  if (live.observedLinks?.length && !live.observedLinks.some(pair=>item.ports.every(port=>pair.includes(port)))) return null;
-  if (ports.includes(false)) return false;
-  return ports.every(value => value === true) ? true : null;
-}
-function nodeState(id) {
-  if (mode==="demo") return !down.has(id);
-  if (!live || live.error) return null;
-  return live.nodes[id] && !live.controls?.nodes.includes(id);
-}
-function linkOff(id) {
-  const {a,b} = links[id];
-  const isolated = live?.controls?.nodes ?? [];
-  const portDown = links[id].ports.some(port=>live?.adminPorts?.[port]===false);
-  const independentlyOff = links[id].ports.some(port=>live?.controls?.manualPorts?.includes(port));
-  return live?.controls?.links.includes(id) || independentlyOff || (!isolated.includes(a) && !isolated.includes(b) && portDown);
+  const item=links[id];
+  return !down.has(id) && !down.has(item.a) && !down.has(item.b);
 }
 function appendEvent(message, target=mode) {
   log[target].unshift({time:new Date().toLocaleTimeString("ru-RU"),message});
@@ -346,11 +390,6 @@ function pathFor(key) {
   };
 }
 function routeState() {
-  if (mode === "live") {
-    const key = {"10.77.12.2":"primary","10.77.13.2":"backup"}[live?.nextHop];
-    const path = key ? pathFor(key) : null;
-    return {path:path?.links.every(id=>linkState(id)!==false) ? path : null, ok:live?.probe?.ok ?? null};
-  }
   for (const key of ["primary","backup"]) {
     const path = pathFor(key);
     if (path.links.every(id => linkState(id))) return {path, ok:true};
@@ -409,161 +448,442 @@ new ResizeObserver(layoutLinks).observe(diagram);
 function routeLabel(path) {
   return path ? path.nodes.slice(1,-1).map(id=>nodes[id].label).join(" → ") : "Маршрут не подтверждён";
 }
-function render() {
-  byId("lab-page").hidden = mode==="editor";
-  byId("editor-page").hidden = mode!=="editor";
-  byId("device-page").hidden = mode!=="live" || !mac;
-  byId("lima-observed").hidden = mode!=="live";
-  if (mode==="editor") return;
-  byId("lab-title").textContent = mode==="live" ? "Сетевой стенд Lima" : "Готовая схема сети";
-  const {path,ok} = routeState();
-  const liveError = mode==="live" && live?.error;
-  const selectionLink = links[selected];
-  const disabled = down.has(selected);
-  const operational = selectionLink ? linkState(selected) : nodeState(selected);
-  const isolated = mode==="live" && Boolean(live?.controls?.nodes.includes(selected));
-  if (picker.value !== selected) picker.value = selected;
-  for (const [id,button] of Object.entries(controls)) {
-    const item = links[id];
-    const state = item ? linkState(id) : nodeState(id);
-    const active = (item ? path?.links : path?.nodes)?.includes(id) && state !== false;
-    button.classList.toggle("active", !!active);
-    button.classList.toggle("down", state === false);
-    button.classList.toggle("unknown", state === null);
-    button.classList.toggle("selected", id===selected);
-    button.setAttribute("aria-pressed", String(id===selected));
-  }
-  const badge = byId("availability");
-  badge.className = "pill" + (ok===false?" bad":ok===null?" neutral":"");
-  badge.textContent = ok===true?"Сервис доступен":ok===false?"Связи нет":liveError?"Нет данных":"Проверка стенда";
-  byId("route").textContent = routeLabel(path);
-  byId("selection-title").textContent = label(selected);
-  const ports = Object.entries(live?.adminPorts ?? {}).filter(([port]) => port.startsWith(selected+":eth") && !port.endsWith(":eth0"));
-  byId("selection-type").textContent = selectionLink
-    ? "Канал · "+selectionLink.ports.join(" ↔ ")
-    : nodes[selected].type + (mode==="live" && ports.length ? " · "+ports.map(([port,up])=>port.split(":")[1]+(up?" ↑":" ↓")).join(" · ") : "");
-  const stateLabel = operational===null?"Состояние неизвестно":operational?"Работает":"Недоступен";
-  byId("selection-state").textContent = isolated ? "Изолирован от сети стенда" : stateLabel;
-  const toggle = byId("toggle");
-  toggle.hidden = mode==="live" && !mac;
-  const allowed = selectionLink ? operational!==null && selectionLink.ports.every(port=>live?.adminPorts?.[port]!=null) : live?.nodes?.[selected]===true;
-  toggle.disabled = mode==="live" && (labBusy || !allowed);
-  toggle.textContent = mode==="live" ? (selectionLink ? (linkOff(selected)?"Включить канал":"Отключить канал")
-    : isolated?"Подключить узел к сети":"Отключить узел от сети")
-    : disabled?"Включить":selectionLink?"Отключить канал":"Отключить узел";
-  byId("open-node").hidden = !mac || mode!=="live" || !!selectionLink;
-  byId("open-node").disabled = labBusy || live?.nodes?.[selected]!==true;
-  const reset = byId("reset");
-  reset.hidden = mode==="live" && !mac;
-  const hasFailures = Object.keys(links).some(id=>linkState(id)===false) || Boolean(live?.controls?.links.length || live?.controls?.nodes.length);
-  reset.disabled = mode==="live" ? labBusy || !hasFailures : !down.size;
-  reset.textContent = mode==="live" ? "Восстановить стенд" : "Восстановить всё";
-  byId("start-lab").hidden = !mac || mode!=="live" || !liveError;
-  byId("start-lab").disabled = labBusy;
-  byId("mode-description").textContent = mode==="demo"
-    ? "Отключи кабель R1 — R2, чтобы увидеть, как трафик идёт по резервному пути."
-    : mac ? "Выбери кабель или узел на схеме либо в списке «Элемент цепи»."
-      : "Состояние контейнеров, интерфейсов и HTTP-проба из Linux-стенда.";
-  byId("probe").textContent = mode==="demo"
-    ? (ok?"В модели есть полный путь от клиента до сервиса.":"В модели нет доступного пути до сервиса.")
-    : labBusy ? "Выполняется команда стенда…"
-      : liveError || (live?.probe ? "HTTP · "+(live.probe.ok?live.probe.elapsed_ms+" мс":live.probe.error) : "Ожидание ответа от стенда.");
-  const rows = log[mode].map(event => {
-    const row = document.createElement("li");
-    const time = document.createElement("time");
-    const message = document.createElement("span");
-    time.textContent = event.time;
-    message.textContent = event.message;
+
+function renderEvents(kind,list) {
+  list.replaceChildren(...log[kind].map(event=>{
+    const row=document.createElement("li"),time=document.createElement("time"),message=document.createElement("span");
+    time.textContent=event.time;
+    message.textContent=event.message;
     row.append(time,message);
     return row;
-  });
-  byId("events").replaceChildren(...rows);
-  if (mode==="live") renderLimaInventory();
-}
-function renderLimaInventory() {
-  const items = (live?.observedLinks ?? []).map(([a,b])=>[a+" ↔ "+b,live.ports[a]&&live.ports[b]?"Связь есть":"Связи нет"]);
-  for (const node of live?.extraNodes ?? []) items.unshift([node,live.nodes[node]?"Контейнер запущен":"Контейнер остановлен"]);
-  if (!items.length) items.push([live?.error?"Стенд недоступен":"Ожидание данных Linux",""]);
-  const signature = JSON.stringify(items);
-  if (signature===lastLimaInventory) return;
-  lastLimaInventory = signature;
-  byId("lima-inventory").replaceChildren(...items.map(([item,state])=>{
-    const row = document.createElement("li");
-    const name = document.createElement("span");
-    const status = document.createElement("span");
-    name.className="mono";
-    status.className="meta";
-    name.textContent=item;
-    status.textContent=state;
-    row.append(name,status);
-    return row;
   }));
+}
+function render() {
+  byId("lab-page").hidden=mode!=="demo";
+  byId("live-page").hidden=mode!=="live";
+  byId("editor-page").hidden=mode!=="editor";
+  if (mode==="editor") return;
+  if (mode==="live") {
+    liveBoard=liveSource==="lima"?limaBoard(live):lanBoard();
+    renderLive();
+    return;
+  }
+  const {path,ok}=routeState();
+  const link=links[selected];
+  const disabled=down.has(selected);
+  const operational=link?linkState(selected):!disabled;
+  if (picker.value!==selected) picker.value=selected;
+  for (const [id,button] of Object.entries(controls)) {
+    const isLink=!!links[id];
+    const state=isLink?linkState(id):!down.has(id);
+    button.classList.toggle("active",!!(isLink?path?.links:path?.nodes)?.includes(id));
+    button.classList.toggle("down",!state);
+    button.classList.toggle("selected",id===selected);
+    button.setAttribute("aria-pressed",String(id===selected));
+  }
+  const badge=byId("availability");
+  badge.className="pill"+(ok?"":" bad");
+  badge.textContent=ok?"Сервис доступен":"Связи нет";
+  byId("route").textContent=routeLabel(path);
+  byId("selection-title").textContent=label(selected);
+  byId("selection-type").textContent=link?"Канал · "+link.ports.join(" ↔ "):nodes[selected].type;
+  byId("selection-state").textContent=operational?"Работает":"Недоступен";
+  byId("toggle").textContent=disabled?"Включить":link?"Отключить канал":"Отключить узел";
+  byId("reset").disabled=!down.size;
+  byId("mode-description").textContent="Отключи кабель R1 — R2, чтобы увидеть, как трафик идёт по резервному пути.";
+  byId("probe").textContent=ok?"В модели есть полный путь от клиента до сервиса.":"В модели нет доступного пути до сервиса.";
+  renderEvents("demo",byId("events"));
 }
 function simulationChange(message) {
   appendEvent(message+" · "+routeLabel(routeState().path));
   render();
 }
-byId("toggle").addEventListener("click", () => {
-  if (mode==="live") {
-    if (!mac) return;
-    if (links[selected]) {
-      const state = linkOff(selected)?"up":"down";
-      labAction("link",{link:selected,state},label(selected)+(state==="up"?" · команда включения выполнена":" · канал отключён"));
-    } else {
-      const state = live?.controls?.nodes.includes(selected)?"up":"down";
-      labAction("isolate",{node:selected,state},label(selected)+(state==="up"?" · узел подключён к сети":" · узел изолирован"));
-    }
-    return;
-  }
-  const wasDown=down.delete(selected);
-  if (!wasDown) down.add(selected);
-  simulationChange(label(selected)+(wasDown?" включён":" отключён"));
+byId("toggle").addEventListener("click",()=>{
+  const restored=down.delete(selected);
+  if (!restored) down.add(selected);
+  simulationChange(label(selected)+(restored?" включён":" отключён"));
 });
-byId("reset").addEventListener("click", () => {
-  if (mode==="live") {
-    if (mac) labAction("restore",{},"Команды восстановления узлов и каналов выполнены");
-    return;
-  }
+byId("reset").addEventListener("click",()=>{
   down.clear();
   simulationChange("Все узлы и каналы восстановлены");
 });
+function liveNodeName(id) {
+  return Object.prototype.hasOwnProperty.call(nodes,id) ? nodes[id].label : id;
+}
+function cableKey(a,b) {
+  return JSON.stringify([a,b].sort());
+}
+const builtInCables = new Map(Object.entries(links).map(([id,link])=>[cableKey(...link.ports),id]));
+const liveDiagram = byId("live-diagram");
+const liveScroll = byId("live-scroll");
+const livePicker = byId("live-picker");
+const liveControls = new Map();
+const selectedLive = {lima:null,lan:null};
+let liveSource = "lima";
+let liveBoard = {devices:[],cables:[]};
+let boardStructure = null;
+let hardware = {neighbors:[],sources:[],nodes:[],links:[]};
+let hardwareCheckedAt = null;
+let liveRequest = null;
+const livePlural = new Intl.PluralRules("ru-RU");
+
+function counted(value, forms) {
+  return value+" "+forms[livePlural.select(value)];
+}
+
+function limaBoard(snapshot) {
+  if (!snapshot?.nodes) return {devices:[],cables:[]};
+  const devices = Object.entries(snapshot.nodes).map(([id,running])=>{
+    const isolated = snapshot.controls?.nodes.includes(id);
+    const unreadable = snapshot.unreadable?.includes(id);
+    return {id,name:liveNodeName(id),
+      caption:Object.prototype.hasOwnProperty.call(nodes,id) ? (id==="client"?"HTTP-клиент":id==="server"?"HTTP-сервис":"Маршрутизатор") : "Контейнер",
+      detail:running ? isolated?"Изолирован":unreadable?"Интерфейсы недоступны":"Контейнер запущен" : "Контейнер остановлен",
+      state:running && !isolated, managed:Object.prototype.hasOwnProperty.call(nodes,id), running, isolated};
+  });
+  const ids = new Set(devices.map(device=>device.id));
+  const cables = (snapshot.observedLinks ?? []).flatMap(([p,q])=>{
+    const a=p.split(":")[0], b=q.split(":")[0];
+    if (!ids.has(a) || !ids.has(b)) return [];
+    const id=cableKey(p,q);
+    return [{id,a,b,name:liveNodeName(a)+" — "+liveNodeName(b),ports:[p,q],managed:builtInCables.get(id),
+      state:[p,q].every(port=>snapshot.ports?.[port]===true)}];
+  });
+  return {devices,cables};
+}
+function lanBoard() {
+  const devices = hardware.nodes.map(node=>({
+    ...node,caption:node.host || "LLDP",detail:"Обнаружен по LLDP",state:true,observations:[]
+  }));
+  const chassis = new Map(devices.filter(node=>node.mac).map(node=>[node.mac,node]));
+  const addresses = new Map(devices.filter(node=>node.host).map(node=>[node.host,node]));
+  const neighbors = new Map();
+  const records = [...hardware.neighbors.filter(info=>info.mac),...hardware.neighbors.filter(info=>!info.mac)];
+  for (const info of records) {
+    const macAddress = info.mac?.split(":").map(byte=>byte.padStart(2,"0").toLowerCase()).join(":");
+    const id = "peer:"+(macAddress ?? info.host);
+    const resolved = new Set((info.addresses?.split(",") ?? []).map(address=>addresses.get(address)).filter(Boolean));
+    let peer = chassis.get(macAddress) ?? addresses.get(info.host) ?? neighbors.get(id);
+    if (!peer && resolved.size===1) peer=resolved.values().next().value;
+    if (!peer) {
+      peer={id,name:info.name || info.host,caption:info.interface || info.source,
+        detail:"Виден с Mac",host:info.host,state:null,observations:[],connection:info};
+      neighbors.set(id,peer);
+    }
+    if (macAddress) chassis.set(macAddress,peer);
+    addresses.set(info.host,peer);
+    if (!peer.host) peer.host=info.host;
+    if (info.name && peer.state==null) peer.name=info.name;
+    if (info.type) peer.connection=info;
+    const observation = [info.host,info.interface,info.type,info.source].filter(Boolean).join(" · ");
+    if (!peer.observations.includes(observation)) peer.observations.push(observation);
+  }
+  devices.push(...Array.from(neighbors.values()).sort((a,b)=>a.id.localeCompare(b.id)));
+  const names = new Map(devices.map(device=>[device.id,device.name]));
+  const cables = hardware.links.map(link=>({...link,name:names.get(link.a)+" — "+names.get(link.b),state:true}));
+  return {devices,cables};
+}
+
+function boardLayout(devices,cables,viewport) {
+  const ids = devices.map(item=>item.id);
+  const adjacent = new Map(ids.map(id=>[id,[]]));
+  for (const {a,b} of cables) {
+    adjacent.get(a).push(b);
+    adjacent.get(b).push(a);
+  }
+  const unseen = new Set(ids);
+  const groups=[], isolated=[];
+  const preferred = ids.includes("client") ? ["client",...ids] : ids;
+  for (const root of preferred) {
+    if (!unseen.delete(root)) continue;
+    if (!adjacent.get(root).length) { isolated.push(root); continue; }
+    const columns=[[root]];
+    for (let depth=0;depth<columns.length;depth++) {
+      const next=columns[depth].flatMap(id=>adjacent.get(id).filter(peer=>unseen.delete(peer)));
+      if (next.length) columns.push(next);
+    }
+    groups.push(columns);
+  }
+  const width = Math.max(285,viewport, ...groups.map(columns=>columns.length*128));
+  const points = new Map();
+  let top=0;
+  for (const columns of groups) {
+    const lanes = Math.max(...columns.map(column=>column.length));
+    const height = Math.max(228,lanes*77+30);
+    columns.forEach((column,x)=>column.forEach((id,y)=>{
+      points.set(id,{x:width*(x+.5)/columns.length,y:top+height/2+(y-(column.length-1)/2)*77});
+    }));
+    top+=height;
+  }
+  const columns = Math.max(2,Math.floor(width/142));
+  isolated.forEach((id,index)=>points.set(id,{
+    x:width*(index%columns+.5)/columns,y:top+45+Math.floor(index/columns)*74
+  }));
+  return {points,width,height:Math.max(228,top+Math.ceil(isolated.length/columns)*74+12)};
+}
+function layoutLive() {
+  if (!liveScroll.clientWidth) return;
+  const {points,width,height} = boardLayout(liveBoard.devices,liveBoard.cables,liveScroll.clientWidth-4);
+  liveDiagram.style.width = width+"px";
+  liveDiagram.style.height = height+"px";
+  const parallel = new Map();
+  for (const cable of liveBoard.cables) {
+    const key=cableKey(cable.a,cable.b);
+    if (!parallel.has(key)) parallel.set(key,[]);
+    parallel.get(key).push(cable.id);
+  }
+  for (const cable of liveBoard.cables) {
+    const a=points.get(cable.a),b=points.get(cable.b),button=liveControls.get(cable.id);
+    const dx=b.x-a.x,dy=b.y-a.y,angle=Math.atan2(dy,dx);
+    const bundle=parallel.get(cableKey(cable.a,cable.b));
+    const offset=(bundle.indexOf(cable.id)-(bundle.length-1)/2)*14;
+    button.style.left=(a.x-Math.sin(angle)*offset)+"px";
+    button.style.top=(a.y-12+Math.cos(angle)*offset)+"px";
+    button.style.width=Math.hypot(dx,dy)+"px";
+    button.style.transform="rotate("+angle+"rad)";
+  }
+  for (const device of liveBoard.devices) {
+    const position=points.get(device.id),button=liveControls.get(device.id);
+    button.style.left=position.x+"px";
+    button.style.top=position.y+"px";
+  }
+}
+new ResizeObserver(layoutLive).observe(liveScroll);
+
+function renderLive() {
+  const isLima=liveSource==="lima";
+  byId("live-description").textContent = isLima
+    ? "Контейнеры и пары портов, которые видит Linux. Выбери узел или кабель для подробностей."
+    : "Устройства, видимые с Mac, и связи, подтверждённые по LLDP.";
+  byId("device-page").hidden = isLima;
+  byId("live-diagnostics").hidden = !isLima;
+  byId("live-route-key").hidden = !isLima;
+  byId("live-down-key").hidden = !isLima;
+  byId("start-lab").hidden = !mac || !isLima || !live || liveBoard.devices.some(device=>device.running);
+  byId("start-lab").disabled = labBusy;
+  byId("refresh-live").disabled = isLima && (labBusy || liveRequest===generation);
+  const restore=byId("restore-lab");
+  restore.hidden = !mac || !isLima || !liveBoard.devices.length;
+  restore.disabled = labBusy || !(live?.controls?.nodes.length || live?.controls?.links.length ||
+    liveBoard.cables.some(cable=>cable.managed && !cable.state));
+  const checkedAt = isLima ? live?.checkedAt : hardwareCheckedAt;
+  byId("live-counts").textContent = checkedAt
+    ? counted(liveBoard.devices.length,{one:"устройство",few:"устройства",many:"устройств"})+" · "+
+      counted(liveBoard.cables.length,{one:"связь",few:"связи",many:"связей"})
+    : "Ожидание данных";
+  byId("live-updated").textContent = checkedAt ? "Обновлено "+new Date(checkedAt).toLocaleTimeString("ru-RU") : "";
+  const observation = isLima ? live?.error : hardware.error;
+  const path=live?.route;
+  byId("live-route").textContent = path ? path.nodes.map(liveNodeName).join(" → ") : "Путь до HTTP-сервиса не подтверждён.";
+  byId("live-probe").textContent = labBusy ? "Выполняется команда стенда…" : observation ||
+    (live?.probe ? "HTTP · "+(live.probe.ok ? "ответ за "+live.probe.elapsed_ms+" мс" : live.probe.error) : "Ожидание HTTP-пробы.");
+  renderEvents("live",byId("live-events"));
+
+  const structure = JSON.stringify([liveSource,liveBoard.devices.map(item=>[item.id,item.name,item.caption]),
+    liveBoard.cables.map(item=>[item.id,item.name])]);
+  if (structure!==boardStructure) {
+    boardStructure=structure;
+    liveControls.clear();
+    const graph=document.createDocumentFragment();
+    const choices=document.createDocumentFragment();
+    for (const [groupName,items,kind] of [["Кабели",liveBoard.cables,"link"],["Устройства",liveBoard.devices,"node"]]) {
+      const group=document.createElement("optgroup");
+      group.label=groupName;
+      for (const item of items) {
+        const label=kind==="link" ? item.name+" · "+item.ports.join(" ↔ ") : item.name;
+        const button=document.createElement("button");
+        button.type="button";
+        button.className=kind;
+        button.setAttribute("aria-label",label);
+        button.title=label;
+        if (kind==="node") {
+          const name=document.createElement("strong"),caption=document.createElement("small");
+          name.textContent=item.name;
+          caption.textContent=item.caption;
+          button.append(name,caption);
+        }
+        button.addEventListener("click",()=>{selectedLive[liveSource]=item.id;renderLive();});
+        liveControls.set(item.id,button);
+        graph.append(button);
+        group.append(new Option(label,item.id));
+      }
+      if (items.length) choices.append(group);
+    }
+    liveDiagram.replaceChildren(graph);
+    livePicker.replaceChildren(choices);
+    layoutLive();
+  }
+  const items=[...liveBoard.devices,...liveBoard.cables];
+  if (!items.some(item=>item.id===selectedLive[liveSource])) selectedLive[liveSource]=items[0]?.id ?? null;
+  if (livePicker.value!==selectedLive[liveSource]) livePicker.value=selectedLive[liveSource] ?? "";
+  livePicker.disabled=!items.length;
+  const selectedItem=items.find(item=>item.id===selectedLive[liveSource]);
+  const cable=selectedItem && "a" in selectedItem;
+  const active=new Set(isLima ? [...(path?.nodes ?? []),...(path?.links ?? []).map(pair=>cableKey(...pair))] : []);
+  for (const item of items) {
+    const button=liveControls.get(item.id);
+    button.classList.toggle("active",active.has(item.id));
+    button.classList.toggle("down",item.state===false);
+    button.classList.toggle("unknown",item.state==null);
+    button.classList.toggle("selected",item===selectedItem);
+    button.setAttribute("aria-pressed",String(item===selectedItem));
+  }
+  if (!items.length) {
+    const empty=document.createElement("p");
+    empty.className="live-empty";
+    empty.textContent=observation || (checkedAt ?
+      isLima?"Контейнеры стенда пока отсутствуют.":"Mac пока не видит соседей." :
+      "Получаю данные для карты…");
+    liveDiagram.replaceChildren(empty);
+  }
+  byId("live-selection").textContent=selectedItem?.name ?? "Сведения об элементе";
+  byId("live-selection-state").textContent=selectedItem
+    ? cable ? isLima?(selectedItem.state?"Связь активна на обоих портах":"Связь по кабелю отсутствует"):"Связь обнаружена по LLDP"
+      : selectedItem.detail
+    : "Нажми на устройство или кабель на карте.";
+  const rows = selectedItem ? liveDetails(selectedItem,cable,isLima) : [];
+  const details=byId("live-ports");
+  const detailsSignature=JSON.stringify(rows);
+  if (details.dataset.value!==detailsSignature) {
+    details.dataset.value=detailsSignature;
+    details.replaceChildren(...rows.map(([title,text])=>{
+      const row=document.createElement("li"),small=document.createElement("small");
+      row.textContent=title;
+      small.textContent=text;
+      row.append(small);
+      return row;
+    }));
+  }
+  const toggle=byId("toggle-live");
+  toggle.hidden=!mac || !isLima || !selectedItem?.managed || (!cable && !selectedItem.running);
+  toggle.disabled=labBusy;
+  if (!toggle.hidden) toggle.textContent=cable
+    ? liveCableOff(selectedItem)?"Включить кабель":"Отключить кабель"
+    : selectedItem.isolated?"Подключить узел к сети":"Отключить узел от сети";
+  const terminal=byId("open-node");
+  terminal.hidden=!mac || !isLima || !selectedItem?.managed || cable || !selectedItem.running;
+  terminal.disabled=labBusy;
+  byId("configure-peer").hidden=isLima || cable || !selectedItem?.host;
+}
+function liveDetails(item,cable,isLima) {
+  if (isLima) {
+    const ports = cable ? item.ports : Object.keys(live.adminPorts ?? {}).filter(port=>port.startsWith(item.id+":") && !port.endsWith(":lo"));
+    return ports.map(port=>{
+      const [,name]=port.split(":");
+      const pair=liveBoard.cables.find(link=>link.ports.includes(port));
+      const peer=pair?.ports.find(other=>other!==port);
+      const status=live.ports[port] ? "Есть связь" : live.adminPorts[port] ? "Порт включён, связи нет" : "Порт отключён";
+      return [cable ? port : name,[...(live.addresses?.[port] ?? []),status,peer && "Сосед "+peer].filter(Boolean).join(" · ")];
+    });
+  }
+  if (cable) return item.ports.map((port,index)=>{
+    const host=liveBoard.devices.find(device=>device.id===(index===0?item.a:item.b));
+    return [host.name,port];
+  });
+  return [...(item.host ? [["Адрес",item.host]] : []),...(item.mac ? [["MAC",item.mac]] : []),
+    ...(item.observations ?? []).map(entry=>["Наблюдение",entry]),
+    ...liveBoard.cables.filter(link=>link.a===item.id || link.b===item.id).map(link=>{
+      const side=link.a===item.id ? 0 : 1;
+      const neighbor=liveBoard.devices.find(device=>device.id===(side===0?link.b:link.a));
+      return [link.ports[side],neighbor.name+" · "+link.ports[1-side]];
+    })];
+}
+function liveCableOff(item) {
+  const isolated=live.controls?.nodes ?? [];
+  return live.controls?.links.includes(item.managed) ||
+    item.ports.some(port=>live.controls?.manualPorts.includes(port)) ||
+    (!isolated.includes(item.a) && !isolated.includes(item.b) && item.ports.some(port=>live.adminPorts[port]===false));
+}
+function currentLiveItem() {
+  return [...liveBoard.devices,...liveBoard.cables].find(item=>item.id===selectedLive[liveSource]);
+}
+livePicker.addEventListener("change",()=>{selectedLive[liveSource]=livePicker.value;renderLive();});
+for (const button of document.querySelectorAll("[data-live-source]")) {
+  if (button.dataset.liveSource==="lan") button.hidden=!mac;
+  button.addEventListener("click",()=>{
+    if (liveSource===button.dataset.liveSource) return;
+    liveSource=button.dataset.liveSource;
+    for (const option of document.querySelectorAll("[data-live-source]")) {
+      option.setAttribute("aria-pressed",String(option.dataset.liveSource===liveSource));
+    }
+    syncLive();
+    render();
+  });
+}
+byId("refresh-live").addEventListener("click",()=>{
+  if (liveSource==="lima") syncLive();
+  else restartDiscoveryPoll();
+});
 byId("start-lab").addEventListener("click",()=>labAction("start",{},"Стенд запущен"));
+byId("restore-lab").addEventListener("click",()=>labAction("restore",{},"Порты и узлы восстановлены"));
+byId("toggle-live").addEventListener("click",()=>{
+  const item=currentLiveItem();
+  if (!item?.managed) return;
+  if ("a" in item) {
+    const state=liveCableOff(item)?"up":"down";
+    labAction("link",{link:item.managed,state},item.name+(state==="up"?" · включён":" · отключён"));
+  } else {
+    const state=item.isolated?"up":"down";
+    labAction("isolate",{node:item.id,state},item.name+(state==="up"?" · подключён":" · изолирован"));
+  }
+});
 byId("open-node").addEventListener("click",async()=>{
-  const node = selected;
-  const result = await nativeRequest("node",{node});
-  appendEvent(result.error || "Терминал · "+label(node),"live");
+  const item=currentLiveItem();
+  if (!item?.managed || !item.running) return;
+  const result=await nativeRequest("node",{node:item.id});
+  appendEvent(result.error || "Терминал · "+item.name,"live");
   render();
+});
+byId("configure-peer").addEventListener("click",()=>{
+  const item=currentLiveItem();
+  if (!item?.host) return;
+  const form=byId("device-form");
+  form.reset();
+  form.elements.name.value=item.name;
+  form.elements.host.value=item.host;
+  const detected=item.connection;
+  if (detected?.type==="_ssh._tcp." && Number(detected.port)>0) form.elements.port.value=detected.port;
+  if (["_http._tcp.","_https._tcp."].includes(detected?.type)) form.elements.web.value=detected.type.includes("https")?"https":"http";
+  form.elements.name.focus();
 });
 async function labAction(action,data,message) {
   if (labBusy) return;
-  labBusy = true;
-  generation++;
-  clearTimeout(timer);
+  labBusy=true;
+  syncLive();
   render();
-  const result = await nativeRequest(action,data);
+  const result=await nativeRequest(action,data);
   appendEvent(result.error || message,"live");
-  labBusy = false;
-  if (mode==="live" && !document.hidden) refresh(++generation);
+  labBusy=false;
+  syncLive();
   render();
 }
 async function refresh(id) {
+  liveRequest=id;
+  byId("refresh-live").disabled=true;
   try {
-    const next = mac ? await nativeRequest("snapshot") : await fetch("/api/live", {cache:"no-store"}).then(response=>response.json());
+    const next=mac ? await nativeRequest("snapshot") : await fetch("/api/live",{cache:"no-store"}).then(response=>response.json());
     if (id!==generation) return;
     live=next;
   } catch (_) {
     if (id!==generation) return;
     live={error:mac?"Приложение не получило данные стенда.":"Локальный сервер интерфейса недоступен."};
   }
-  const nodeStates = Object.keys(nodes).map(id=>live.nodes?.[id]);
-  const portStates = Object.values(links).flatMap(link=>link.ports.map(port=>live.ports?.[port]));
-  const signature = JSON.stringify([live.error,live.nextHop,live.probe?.ok,nodeStates,portStates]);
+  liveRequest=null;
+  const signature=JSON.stringify([live.error,live.route,live.probe?.ok,
+    Object.entries(live.nodes ?? {}).sort(),Object.entries(live.ports ?? {}).sort(),live.observedLinks]);
   if (signature!==lastLive) {
-    appendEvent(live.error || routeLabel(routeState().path)+" · "+(live.probe?.ok?"HTTP отвечает":"нет успешной HTTP-пробы"),"live");
+    const path=live.route?.nodes.map(liveNodeName).join(" → ") || "Путь не подтверждён";
+    appendEvent(live.error || path+" · "+(live.probe?.ok?"HTTP отвечает":"нет успешной HTTP-пробы"),"live");
     lastLive=signature;
   }
   render();
-  if (mode==="live" && !document.hidden) timer=setTimeout(()=>refresh(id),2000);
+  timer=setTimeout(()=>refresh(id),2000);
+}
+function syncLive() {
+  generation++;
+  clearTimeout(timer);
+  if (mode==="live" && liveSource==="lima" && !document.hidden && !labBusy) refresh(generation);
+  updateDiscovery();
 }
 const deviceResults = new Map();
 let devices = [];
@@ -644,70 +964,94 @@ byId("device-form").addEventListener("submit",async event=>{
 let discoveryTimer = null;
 let discoveryGeneration = 0;
 let discoveryActive = false;
-let neighborSignature = null;
-function showNeighbors(neighbors) {
-  const unique = new Map();
-  for (const item of neighbors) {
-    const key = [item.host,item.interface,item.type,item.port].join("|");
-    if (!unique.has(key)) unique.set(key,item);
-  }
-  const found = [...unique.values()].sort((a,b)=>a.host.localeCompare(b.host,"ru"));
-  byId("discovery-status").textContent = "Видимые адреса и сервисы · "+found.length+" · "+new Date().toLocaleTimeString("ru-RU");
-  const signature = JSON.stringify(found.map(item=>[item.host,item.interface,item.type,item.port,item.name,item.mac,item.source]));
-  if (neighborSignature === signature) return;
-  neighborSignature = signature;
-  byId("discovery-list").replaceChildren(...found.map(item=>{
-    const row = document.createElement("li");
-    const detail = document.createElement("div");
-    const title = document.createElement("strong");
-    title.textContent = item.name || item.host;
-    const subtitle = document.createElement("p");
-    subtitle.className = "meta mono";
-    subtitle.textContent = [item.name && item.host, item.type, item.interface, item.mac, item.source].filter(Boolean).join(" · ");
-    detail.append(title,subtitle);
-    const add = document.createElement("button");
-    add.type = "button";
-    add.className = "button";
-    add.textContent = "Настроить подключение";
-    add.addEventListener("click",()=>{
-      const form = byId("device-form");
-      form.reset();
-      form.elements.name.value = item.name || item.host;
-      form.elements.host.value = item.host;
-      if (item.type==="_ssh._tcp." && Number(item.port)>0) form.elements.port.value = item.port;
-      if (item.type==="_http._tcp." || item.type==="_https._tcp.") form.elements.web.value = item.type.includes("https")?"https":"http";
-      form.elements.name.focus();
-    });
-    row.append(detail,add);
-    return row;
-  }));
-}
+let lldpTimer = null;
+let lldpGeneration = 0;
+let lldpListSignature = null;
+
 async function pollDiscovery(id) {
-  const result = await nativeRequest("discover");
+  const result=await nativeRequest("discover");
   if (id!==discoveryGeneration || !discoveryActive) return;
-  if (result.error) byId("discovery-status").textContent = result.error;
-  else showNeighbors(result.neighbors);
-  discoveryTimer = setTimeout(()=>pollDiscovery(id),4000);
+  hardware.neighbors=result.neighbors ?? [];
+  hardware.error=result.error || "";
+  hardwareCheckedAt=new Date().toISOString();
+  render();
+  discoveryTimer=setTimeout(()=>pollDiscovery(id),4000);
+}
+async function pollLLDP(id) {
+  const result=await nativeRequest("lldp");
+  if (id!==lldpGeneration || !discoveryActive) return;
+  hardware.nodes=result.nodes ?? [];
+  hardware.links=result.links ?? [];
+  hardware.sources=result.sources ?? [];
+  byId("discovery-status").textContent=result.error ||
+    (hardware.sources.length ? "Источники LLDP · "+hardware.sources.length : "Добавь источник LLDP, чтобы увидеть, какие порты соединены.");
+  const signature=JSON.stringify(hardware.sources);
+  if (signature!==lldpListSignature) {
+    lldpListSignature=signature;
+    byId("lldp-sources").replaceChildren(...hardware.sources.map(source=>{
+      const row=document.createElement("li");
+      const status=document.createElement("span");
+      const button=document.createElement("button");
+      status.textContent=source.host+" · "+source.status;
+      button.type="button";
+      button.className="button";
+      button.textContent="Отключить опрос";
+      button.addEventListener("click",async()=>{
+        button.disabled=true;
+        const response=await nativeRequest("removeLLDP",{host:source.host});
+        if (response.error) byId("discovery-status").textContent=response.error;
+        else restartLLDP();
+      });
+      row.append(status,button);
+      return row;
+    }));
+  }
+  hardwareCheckedAt=new Date().toISOString();
+  render();
+  lldpTimer=setTimeout(()=>pollLLDP(id),8000);
+}
+function restartLLDP() {
+  clearTimeout(lldpTimer);
+  if (discoveryActive) pollLLDP(++lldpGeneration);
+}
+function restartDiscoveryPoll() {
+  clearTimeout(discoveryTimer);
+  if (discoveryActive) pollDiscovery(++discoveryGeneration);
+  restartLLDP();
 }
 function updateDiscovery() {
   if (!mac) return;
-  const active = mode==="live" && !document.hidden;
+  const active=mode==="live" && liveSource==="lan" && !document.hidden;
   if (active===discoveryActive) return;
-  discoveryActive = active;
-  const id = ++discoveryGeneration;
+  discoveryActive=active;
+  const id=++discoveryGeneration;
+  lldpGeneration++;
   clearTimeout(discoveryTimer);
+  clearTimeout(lldpTimer);
   if (active) {
     nativeRequest("listDevices").then(showDevices);
-    nativeRequest("startDiscovery").then(()=>{if (id===discoveryGeneration) pollDiscovery(id);});
+    nativeRequest("startDiscovery").then(()=>{if (id===discoveryGeneration) restartDiscoveryPoll();});
   } else {
     nativeRequest("stopDiscovery");
   }
 }
-document.addEventListener("visibilitychange",()=>{
-  generation++;
-  clearTimeout(timer);
-  if (mode==="live" && !document.hidden && !labBusy) refresh(generation);
-  updateDiscovery();
+document.addEventListener("visibilitychange",syncLive);
+const lldpForm=byId("lldp-form");
+lldpForm.elements.version.addEventListener("change",()=>{
+  for (const label of lldpForm.querySelectorAll("[data-snmp]")) {
+    label.hidden=label.dataset.snmp!==lldpForm.elements.version.value;
+  }
+});
+lldpForm.addEventListener("submit",async event=>{
+  event.preventDefault();
+  const button=lldpForm.querySelector("button");
+  button.disabled=true;
+  const data=Object.fromEntries(new FormData(lldpForm));
+  for (const input of lldpForm.querySelectorAll('input[type="password"]')) input.value="";
+  const answer=await nativeRequest("addLLDP",data);
+  button.disabled=false;
+  if (answer.error) byId("discovery-status").textContent=answer.error;
+  else restartLLDP();
 });
 
 const modelDiagram = byId("editor-diagram");
@@ -1026,13 +1370,10 @@ for (const button of document.querySelectorAll("[data-mode]")) {
   button.addEventListener("click",()=>{
     if (button.dataset.mode===mode) return;
     mode=button.dataset.mode;
-    generation++;
-    clearTimeout(timer);
     for (const other of document.querySelectorAll("[data-mode]")) {
       other.setAttribute("aria-pressed",String(other.dataset.mode===mode));
     }
-    if (mode==="live" && !labBusy && !document.hidden) refresh(generation);
-    updateDiscovery();
+    syncLive();
     render();
     if (mode==="editor") initializeEditor();
   });
