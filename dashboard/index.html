@@ -558,16 +558,20 @@ function lanBoard() {
   const chassis = new Map(devices.filter(node=>node.mac).map(node=>[node.mac,node]));
   const addresses = new Map(devices.filter(node=>node.host).map(node=>[node.host,node]));
   const neighbors = new Map();
-  const records = [...hardware.neighbors.filter(info=>info.mac),...hardware.neighbors.filter(info=>!info.mac)];
+  const local = hardware.neighbors.filter(info=>info.role==="local");
+  const peers = hardware.neighbors.filter(info=>info.role!=="local");
+  const records = [...local,...peers.filter(info=>info.mac),...peers.filter(info=>!info.mac)];
   for (const info of records) {
     const macAddress = info.mac?.split(":").map(byte=>byte.padStart(2,"0").toLowerCase()).join(":");
-    const id = "peer:"+(macAddress ?? info.host);
+    const id = info.role==="local" ? "local-mac" : "peer:"+(macAddress ?? info.host);
     const resolved = new Set((info.addresses?.split(",") ?? []).map(address=>addresses.get(address)).filter(Boolean));
     let peer = chassis.get(macAddress) ?? addresses.get(info.host) ?? neighbors.get(id);
     if (!peer && resolved.size===1) peer=resolved.values().next().value;
     if (!peer) {
-      peer={id,name:info.name || info.host,caption:info.interface || info.source,
-        detail:"Виден с Mac",host:info.host,state:null,observations:[],connection:info};
+      const local = info.role==="local", gateway = info.role==="gateway";
+      peer={id,name:info.name || info.host,caption:local || gateway ? info.host : info.interface || info.source,
+        detail:local ? "Интерфейсы этого Mac" : gateway ? "Шлюз локальной сети" : "Виден с Mac",
+        host:info.host,state:local || gateway ? true : null,observations:[],connection:info,local};
       neighbors.set(id,peer);
     }
     if (macAddress) chassis.set(macAddress,peer);
@@ -578,7 +582,7 @@ function lanBoard() {
     const observation = [info.host,info.interface,info.type,info.source].filter(Boolean).join(" · ");
     if (!peer.observations.includes(observation)) peer.observations.push(observation);
   }
-  devices.push(...Array.from(neighbors.values()).sort((a,b)=>a.id.localeCompare(b.id)));
+  devices.push(...neighbors.values());
   const names = new Map(devices.map(device=>[device.id,device.name]));
   const cables = hardware.links.map(link=>({...link,name:names.get(link.a)+" — "+names.get(link.b),state:true}));
   return {devices,cables};
@@ -763,7 +767,7 @@ function renderLive() {
   const terminal=byId("open-node");
   terminal.hidden=!mac || !isLima || !selectedItem?.managed || cable || !selectedItem.running;
   terminal.disabled=labBusy;
-  byId("configure-peer").hidden=isLima || cable || !selectedItem?.host;
+  byId("configure-peer").hidden=isLima || cable || !selectedItem?.host || selectedItem.local;
 }
 function liveDetails(item,cable,isLima) {
   if (isLima) {
@@ -882,7 +886,7 @@ async function refresh(id) {
 function syncLive() {
   generation++;
   clearTimeout(timer);
-  if (mode==="live" && liveSource==="lima" && !document.hidden && !labBusy) refresh(generation);
+  if (mode==="live" && liveSource==="lima" && (mac || !document.hidden) && !labBusy) refresh(generation);
   updateDiscovery();
 }
 const deviceResults = new Map();
@@ -1021,21 +1025,22 @@ function restartDiscoveryPoll() {
 }
 function updateDiscovery() {
   if (!mac) return;
-  const active=mode==="live" && liveSource==="lan" && !document.hidden;
+  const active=mode==="live" && liveSource==="lan";
   if (active===discoveryActive) return;
   discoveryActive=active;
-  const id=++discoveryGeneration;
+  discoveryGeneration++;
   lldpGeneration++;
   clearTimeout(discoveryTimer);
   clearTimeout(lldpTimer);
   if (active) {
+    restartDiscoveryPoll();
     nativeRequest("listDevices").then(showDevices);
-    nativeRequest("startDiscovery").then(()=>{if (id===discoveryGeneration) restartDiscoveryPoll();});
+    nativeRequest("startDiscovery");
   } else {
     nativeRequest("stopDiscovery");
   }
 }
-document.addEventListener("visibilitychange",syncLive);
+if (!mac) document.addEventListener("visibilitychange",syncLive);
 const lldpForm=byId("lldp-form");
 lldpForm.elements.version.addEventListener("change",()=>{
   for (const label of lldpForm.querySelectorAll("[data-snmp]")) {

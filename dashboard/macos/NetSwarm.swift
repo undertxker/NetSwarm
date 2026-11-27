@@ -360,7 +360,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1130, height: 800),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = "NetSwarm"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        window.title = version.map { "NetSwarm " + $0 } ?? "NetSwarm"
         window.backgroundColor = NSColor(srgbRed: 0.067, green: 0.09, blue: 0.098, alpha: 1)
         window.minSize = NSSize(width: 565, height: 510)
         window.contentView = web
@@ -556,9 +557,16 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
 
     private func readNeighbors(_ services: [[String: String]], id: String) {
         probeQueue.async { [self] in
-            var neighbors = services
+            var neighbors = localAddresses() + services
             let arp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/arp"), ["-an"], timeout: 3)
             let ndp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/ndp"), ["-an"], timeout: 3)
+            let routes = try? runCommand(URL(fileURLWithPath: "/usr/sbin/netstat"), ["-rn", "-f", "inet"], timeout: 3)
+            let gatewayRows = String(decoding: routes?.stdout ?? Data(), as: UTF8.self).split(separator: "\n")
+            let gateways = Set(gatewayRows.compactMap { line -> String? in
+                let fields = line.split(whereSeparator: \.isWhitespace)
+                guard fields.count >= 4, fields[0] == "default", IPv4Address(String(fields[1])) != nil else { return nil }
+                return String(fields[1]) + "|" + String(fields[3])
+            })
             let arpOutput = String(decoding: arp?.stdout ?? Data(), as: UTF8.self)
             for line in arpOutput.split(separator: "\n") {
                 let fields = line.split(whereSeparator: \.isWhitespace)
@@ -566,7 +574,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 let (host, mac, interface) = (String(fields[1].dropFirst().dropLast()), String(fields[3]), String(fields[5]))
                 guard let address = IPv4Address(host), !address.isMulticast,
                       !mac.hasPrefix("("), mac != "ff:ff:ff:ff:ff:ff" else { continue }
-                neighbors.append(["host": host, "interface": interface, "mac": mac, "source": "ARP"])
+                var entry = ["host": host, "interface": interface, "mac": mac, "source": "ARP"]
+                if gateways.contains(host + "|" + interface) {
+                    entry["name"] = "Шлюз"
+                    entry["role"] = "gateway"
+                }
+                neighbors.append(entry)
             }
             let ndpOutput = String(decoding: ndp?.stdout ?? Data(), as: UTF8.self)
             for line in ndpOutput.split(separator: "\n").dropFirst() {
@@ -580,6 +593,26 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             }
             reply(id, ["neighbors": neighbors])
         }
+    }
+
+    private func localAddresses() -> [[String: String]] {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0, let first else { return [] }
+        defer { freeifaddrs(first) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        var results: [[String: String]] = []
+        while let item = cursor?.pointee {
+            cursor = item.ifa_next
+            guard let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  item.ifa_flags & UInt32(IFF_UP) != 0, let rawName = item.ifa_name else { continue }
+            let interface = String(cString: rawName)
+            guard ["en", "bridge", "bond"].contains(where: interface.hasPrefix) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            results.append(["host": String(cString: host), "interface": interface, "name": "Этот Mac", "role": "local", "source": "Mac"])
+        }
+        return results
     }
 
     private func field(_ key: String, in data: [String: Any]) -> String {
