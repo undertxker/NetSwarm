@@ -211,7 +211,7 @@ h3 {font-size:15px}
     <div class="actions">
       <button type="button" class="button" id="start-lab" hidden>Запустить стенд</button>
       <button type="button" class="button" id="restore-lab" hidden>Восстановить стенд</button>
-      <label class="lan-filter" id="lan-search-option" hidden><input type="checkbox" id="auto-discover-lan">Автопоиск устройств</label>
+      <label class="lan-filter" id="lan-search-option" hidden><input type="checkbox" id="auto-discover-lan" checked>Автопоиск устройств</label>
       <label class="lan-filter" id="stale-filter" hidden><input type="checkbox" id="hide-stale">Скрыть устаревшие записи</label>
       <button type="button" class="button" id="refresh-live">Обновить</button>
     </div>
@@ -766,7 +766,7 @@ function renderLive() {
   byId("lan-neighbor-key").hidden=isLima;
   byId("stale-filter").hidden=isLima;
   byId("lan-search-option").hidden=isLima;
-  byId("lan-search-status").hidden=isLima || !autoDiscoverLAN;
+  byId("lan-search-status").hidden=isLima || !autoDiscoverLAN.checked;
   byId("start-lab").hidden = !mac || !isLima || !live || liveBoard.devices.some(device=>device.running);
   byId("start-lab").disabled = labBusy;
   byId("refresh-live").disabled = isLima && (labBusy || liveRequest===generation);
@@ -1125,13 +1125,13 @@ let discoveryActive = false;
 let lldpTimer = null;
 let lldpGeneration = 0;
 let lldpListSignature = null;
-let autoDiscoverLAN = false;
+const autoDiscoverLAN = byId("auto-discover-lan");
 let lanSearchGeneration = 0;
 let lanSearchTimer = null;
 let lanSearchRunning = false;
 
 async function runLANSearch(id) {
-  if (!autoDiscoverLAN || !discoveryActive) return;
+  if (!autoDiscoverLAN.checked || !discoveryActive) return;
   lanSearchRunning=true;
   const status=byId("lan-search-status");
   status.textContent="Идёт поиск в локальной сети…";
@@ -1155,7 +1155,7 @@ function updateLANSearch() {
   clearTimeout(lanSearchTimer);
   if (lanSearchRunning) nativeRequest("stopLANSearch");
   lanSearchRunning=false;
-  if (autoDiscoverLAN && discoveryActive) runLANSearch(id);
+  if (autoDiscoverLAN.checked && discoveryActive) runLANSearch(id);
 }
 
 async function pollDiscovery(id) {
@@ -1227,8 +1227,7 @@ function updateDiscovery() {
   }
   updateLANSearch();
 }
-byId("auto-discover-lan").addEventListener("change",event=>{
-  autoDiscoverLAN=event.target.checked;
+autoDiscoverLAN.addEventListener("change",()=>{
   updateLANSearch();
   render();
 });
@@ -1239,8 +1238,6 @@ window.netSwarmNetworkChanged=()=>{
   automaticProbes.clear();
   knownPingPeers.clear();
   deviceResults.clear();
-  autoDiscoverLAN=false;
-  byId("auto-discover-lan").checked=false;
   updateLANSearch();
   if (discoveryActive) {
     renderDevices();
