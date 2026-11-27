@@ -1,0 +1,46 @@
+{"scenario": "healthy", "policy": "monitor", "step": 0, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "monitor", "step": 1, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "monitor", "step": 2, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "monitor", "step": 3, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "monitor", "step": 4, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "monitor", "step": 5, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "failover", "step": 0, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "failover", "step": 1, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "failover", "step": 2, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "failover", "step": 3, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "failover", "step": 4, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "healthy", "policy": "failover", "step": 5, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "primary_link_down", "policy": "monitor", "step": 0, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "primary_link_down", "policy": "monitor", "step": 1, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "primary_link_down", "policy": "monitor", "step": 2, "event": "link_failure", "links": ["r1-r2"]}
+{"scenario": "primary_link_down", "policy": "monitor", "step": 2, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "primary_link_down", "policy": "monitor", "step": 2, "event": "incident_detected", "failed_links": ["r1-r2"]}
+{"scenario": "primary_link_down", "policy": "monitor", "step": 3, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "primary_link_down", "policy": "monitor", "step": 4, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "primary_link_down", "policy": "monitor", "step": 5, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "primary_link_down", "policy": "failover", "step": 0, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "primary_link_down", "policy": "failover", "step": 1, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "primary_link_down", "policy": "failover", "step": 2, "event": "link_failure", "links": ["r1-r2"]}
+{"scenario": "primary_link_down", "policy": "failover", "step": 2, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "primary_link_down", "policy": "failover", "step": 2, "event": "incident_detected", "failed_links": ["r1-r2"]}
+{"scenario": "primary_link_down", "policy": "failover", "step": 2, "event": "failover", "applied": true, "route": ["r1-r3", "r3-r4"], "reason": "backup_available"}
+{"scenario": "primary_link_down", "policy": "failover", "step": 3, "event": "probe", "available": true, "route": ["r1-r3", "r3-r4"]}
+{"scenario": "primary_link_down", "policy": "failover", "step": 4, "event": "probe", "available": true, "route": ["r1-r3", "r3-r4"]}
+{"scenario": "primary_link_down", "policy": "failover", "step": 5, "event": "probe", "available": true, "route": ["r1-r3", "r3-r4"]}
+{"scenario": "both_routes_down", "policy": "monitor", "step": 0, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "monitor", "step": 1, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "monitor", "step": 2, "event": "link_failure", "links": ["r1-r2", "r1-r3"]}
+{"scenario": "both_routes_down", "policy": "monitor", "step": 2, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "monitor", "step": 2, "event": "incident_detected", "failed_links": ["r1-r2", "r1-r3"]}
+{"scenario": "both_routes_down", "policy": "monitor", "step": 3, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "monitor", "step": 4, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "monitor", "step": 5, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "failover", "step": 0, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "failover", "step": 1, "event": "probe", "available": true, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "failover", "step": 2, "event": "link_failure", "links": ["r1-r2", "r1-r3"]}
+{"scenario": "both_routes_down", "policy": "failover", "step": 2, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "failover", "step": 2, "event": "incident_detected", "failed_links": ["r1-r2", "r1-r3"]}
+{"scenario": "both_routes_down", "policy": "failover", "step": 2, "event": "failover", "applied": false, "route": ["r1-r2", "r2-r4"], "reason": "backup_unavailable"}
+{"scenario": "both_routes_down", "policy": "failover", "step": 3, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "failover", "step": 4, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}
+{"scenario": "both_routes_down", "policy": "failover", "step": 5, "event": "probe", "available": false, "route": ["r1-r2", "r2-r4"]}

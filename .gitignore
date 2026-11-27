@@ -1,0 +1,9 @@
+.DS_Store
+*.swp
+__pycache__/
+*.py[cod]
+*.app/
+*.exe
+*.zip
+*.bundle
+work/

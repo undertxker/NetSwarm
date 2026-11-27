@@ -1,0 +1,43 @@
+name: netswarm
+topology:
+  kinds:
+    frr:
+      image: quay.io/frrouting/frr:10.7.1
+  nodes:
+    r1:
+      kind: frr
+      startup-config: frr/r1.conf
+    r2:
+      kind: frr
+      startup-config: frr/r2.conf
+    r3:
+      kind: frr
+      startup-config: frr/r3.conf
+    r4:
+      kind: frr
+      startup-config: frr/r4.conf
+    client:
+      kind: linux
+      image: python:3.12-alpine
+      cmd: sleep infinity
+      binds:
+        - ../probe.py:/app/probe.py:ro
+      exec:
+        - ip addr add 10.77.1.2/24 dev eth1
+        - ip route replace 10.77.4.0/24 via 10.77.1.1 dev eth1
+    server:
+      kind: linux
+      image: python:3.12-alpine
+      cmd: python /app/probe.py serve --bind 10.77.4.2 --wait-bind 60
+      binds:
+        - ../probe.py:/app/probe.py:ro
+      exec:
+        - ip addr add 10.77.4.2/24 dev eth1
+        - ip route replace 10.77.1.0/24 via 10.77.4.1 dev eth1
+  links:
+    - endpoints: ["client:eth1", "r1:eth3"]
+    - endpoints: ["r1:eth1", "r2:eth1"]
+    - endpoints: ["r1:eth2", "r3:eth1"]
+    - endpoints: ["r2:eth2", "r4:eth1"]
+    - endpoints: ["r3:eth2", "r4:eth2"]
+    - endpoints: ["r4:eth3", "server:eth1"]
