@@ -115,6 +115,8 @@ h3 {font-size:15px}
 .live-diagram .node strong,.live-diagram .node small {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .live-diagram .node small {margin-top:2px}
 .live-diagram .link {height:24px}
+.live-diagram .link.route::after,.legend .route {border-color:#83d6f3;border-top-style:dashed}
+.live-diagram .link.neighbor::after,.legend .neighbor {border-color:#a9b6b4;border-top-style:dotted}
 .live-empty {display:grid;place-items:center;min-height:228px;padding:25px;text-align:center;color:var(--mute)}
 .live-panel .meta {overflow-wrap:anywhere}
 .live-ports {list-style:none;margin:0;padding:0;display:grid;gap:7px;max-height:245px;overflow:auto}
@@ -203,11 +205,13 @@ h3 {font-size:15px}
     </div>
   </div>
   <div class="layout">
-    <section class="surface graph" aria-label="Действительная топология сети">
+    <section class="surface graph" aria-label="Карта сети">
       <div class="live-scroll" id="live-scroll"><div id="live-diagram" class="diagram live-diagram"></div></div>
       <div class="legend">
         <span id="live-route-key"><i class="active"></i>Маршрут Linux</span>
-        <span><i></i>Подтверждённая связь</span>
+        <span id="live-cable-key"><i></i><span>Подтверждённая связь</span></span>
+        <span id="lan-route-key" hidden><i class="route"></i>IP-маршрут к шлюзу</span>
+        <span id="lan-neighbor-key" hidden><i class="neighbor"></i>Сосед по ARP/NDP</span>
         <span id="live-down-key"><i class="down"></i>Канал отключён</span>
       </div>
     </section>
@@ -228,8 +232,8 @@ h3 {font-size:15px}
     <ol id="live-events" aria-label="События стенда"></ol>
   </section>
   <section id="device-page" hidden>
-  <h2 class="section-heading">Данные о кабелях</h2>
-  <p class="sub">ARP, NDP и Bonjour показывают, какие адреса видит Mac. Пары портов для карты дают устройства с LLDP.</p>
+  <h2 class="section-heading">Физические кабели</h2>
+  <p class="sub">Пары физических портов передаёт оборудование с LLDP. Шлюз и соседи обновляются по данным Mac.</p>
   <details class="surface live-form">
     <summary>Добавить источник LLDP по SNMP</summary>
     <form id="lldp-form" class="device-form lldp-form" autocomplete="off">
@@ -579,12 +583,33 @@ function lanBoard() {
     if (!peer.host) peer.host=info.host;
     if (info.name && peer.state==null) peer.name=info.name;
     if (info.type) peer.connection=info;
+    if (info.role==="gateway") peer.detail="Шлюз локальной сети";
     const observation = [info.host,info.interface,info.type,info.source].filter(Boolean).join(" · ");
     if (!peer.observations.includes(observation)) peer.observations.push(observation);
   }
-  devices.push(...neighbors.values());
-  const names = new Map(devices.map(device=>[device.id,device.name]));
-  const cables = hardware.links.map(link=>({...link,name:names.get(link.a)+" — "+names.get(link.b),state:true}));
+  devices.push(...Array.from(neighbors.values()).sort((a,b)=>a.id.localeCompare(b.id)));
+  const byID = new Map(devices.map(device=>[device.id,device]));
+  const cables = hardware.links.map(link=>({...link,name:byID.get(link.a).name+" — "+byID.get(link.b).name,state:true,kind:"lldp"}));
+  const mac = byID.get("local-mac");
+  const localInterfaces = new Set(local.map(info=>info.interface));
+  if (mac) {
+    const observed = new Map();
+    const ordered = [...peers.filter(info=>info.role==="gateway"),...peers.filter(info=>info.role!=="gateway")];
+    for (const info of ordered) {
+      if (!localInterfaces.has(info.interface) || !["ARP","NDP","Маршрутизация"].includes(info.source)) continue;
+      const peer=addresses.get(info.host);
+      if (!peer || peer===mac) continue;
+      const key=cableKey(peer.id,info.interface);
+      const kind=info.role==="gateway" ? "route" : "neighbor";
+      if (!observed.has(key)) {
+        observed.set(key,{id:kind+":"+key,a:mac.id,b:peer.id,name:mac.name+(kind==="route"?" → ":" — ")+peer.name,
+          ports:[],state:true,kind,interface:info.interface,evidence:[]});
+      }
+      const entry=observed.get(key);
+      if (entry.kind===kind && !entry.evidence.some(item=>item.host===info.host)) entry.evidence.push(info);
+    }
+    cables.push(...observed.values());
+  }
   return {devices,cables};
 }
 
@@ -597,7 +622,8 @@ function boardLayout(devices,cables,viewport) {
   }
   const unseen = new Set(ids);
   const groups=[], isolated=[];
-  const preferred = ids.includes("client") ? ["client",...ids] : ids;
+  const rootId = ids.includes("client") ? "client" : "local-mac";
+  const preferred = ids.includes(rootId) ? [rootId,...ids] : ids;
   for (const root of preferred) {
     if (!unseen.delete(root)) continue;
     if (!adjacent.get(root).length) { isolated.push(root); continue; }
@@ -658,11 +684,14 @@ function renderLive() {
   const isLima=liveSource==="lima";
   byId("live-description").textContent = isLima
     ? "Контейнеры и пары портов, которые видит Linux. Выбери узел или кабель для подробностей."
-    : "Устройства, видимые с Mac, и связи, подтверждённые по LLDP.";
+    : "Устройства локальной сети, IP-маршрут через шлюз и сведения о физических кабелях.";
   byId("device-page").hidden = isLima;
   byId("live-diagnostics").hidden = !isLima;
   byId("live-route-key").hidden = !isLima;
   byId("live-down-key").hidden = !isLima;
+  byId("live-cable-key").lastElementChild.textContent=isLima?"Подтверждённая связь":"Кабель по LLDP";
+  byId("lan-route-key").hidden=isLima;
+  byId("lan-neighbor-key").hidden=isLima;
   byId("start-lab").hidden = !mac || !isLima || !live || liveBoard.devices.some(device=>device.running);
   byId("start-lab").disabled = labBusy;
   byId("refresh-live").disabled = isLima && (labBusy || liveRequest===generation);
@@ -671,10 +700,13 @@ function renderLive() {
   restore.disabled = labBusy || !(live?.controls?.nodes.length || live?.controls?.links.length ||
     liveBoard.cables.some(cable=>cable.managed && !cable.state));
   const checkedAt = isLima ? live?.checkedAt : hardwareCheckedAt;
-  byId("live-counts").textContent = checkedAt
-    ? counted(liveBoard.devices.length,{one:"устройство",few:"устройства",many:"устройств"})+" · "+
-      counted(liveBoard.cables.length,{one:"связь",few:"связи",many:"связей"})
-    : "Ожидание данных";
+  const total = counted(liveBoard.devices.length,{one:"устройство",few:"устройства",many:"устройств"});
+  const byKind = kind => liveBoard.cables.filter(cable=>cable.kind===kind).length;
+  const counts = isLima ? counted(liveBoard.cables.length,{one:"связь",few:"связи",many:"связей"})
+    : counted(byKind("route"),{one:"маршрут",few:"маршрута",many:"маршрутов"})+" через шлюз · "+
+      counted(byKind("neighbor"),{one:"видимый сосед",few:"видимых соседа",many:"видимых соседей"})+" · "+
+      counted(byKind("lldp"),{one:"кабель",few:"кабеля",many:"кабелей"})+" LLDP";
+  byId("live-counts").textContent = checkedAt ? total+" · "+counts : "Ожидание данных";
   byId("live-updated").textContent = checkedAt ? "Обновлено "+new Date(checkedAt).toLocaleTimeString("ru-RU") : "";
   const observation = isLima ? live?.error : hardware.error;
   const path=live?.route;
@@ -690,14 +722,17 @@ function renderLive() {
     liveControls.clear();
     const graph=document.createDocumentFragment();
     const choices=document.createDocumentFragment();
-    for (const [groupName,items,kind] of [["Кабели",liveBoard.cables,"link"],["Устройства",liveBoard.devices,"node"]]) {
+    const groups = [["Кабели",liveBoard.cables.filter(cable=>!cable.kind || cable.kind==="lldp"),"link"],
+      ["IP-маршруты",liveBoard.cables.filter(cable=>cable.kind==="route"),"link"],
+      ["Соседство",liveBoard.cables.filter(cable=>cable.kind==="neighbor"),"link"],["Устройства",liveBoard.devices,"node"]];
+    for (const [groupName,items,kind] of groups) {
       const group=document.createElement("optgroup");
       group.label=groupName;
       for (const item of items) {
-        const label=kind==="link" ? item.name+" · "+item.ports.join(" ↔ ") : item.name;
+        const label=kind==="link" ? [item.name,item.interface ?? item.ports.join(" ↔ ")].filter(Boolean).join(" · ") : item.name;
         const button=document.createElement("button");
         button.type="button";
-        button.className=kind;
+        button.className=item.kind ? kind+" "+item.kind : kind;
         button.setAttribute("aria-label",label);
         button.title=label;
         if (kind==="node") {
@@ -742,7 +777,8 @@ function renderLive() {
   }
   byId("live-selection").textContent=selectedItem?.name ?? "Сведения об элементе";
   byId("live-selection-state").textContent=selectedItem
-    ? cable ? isLima?(selectedItem.state?"Связь активна на обоих портах":"Связь по кабелю отсутствует"):"Связь обнаружена по LLDP"
+    ? cable ? isLima ? (selectedItem.state?"Связь активна на обоих портах":"Связь по кабелю отсутствует")
+      : {route:"Маршрут через шлюз из таблицы Mac",neighbor:"Сосед виден в локальном сегменте",lldp:"Кабель обнаружен по LLDP"}[selectedItem.kind]
       : selectedItem.detail
     : "Нажми на устройство или кабель на карте.";
   const rows = selectedItem ? liveDetails(selectedItem,cable,isLima) : [];
@@ -780,6 +816,9 @@ function liveDetails(item,cable,isLima) {
       return [cable ? port : name,[...(live.addresses?.[port] ?? []),status,peer && "Сосед "+peer].filter(Boolean).join(" · ")];
     });
   }
+  if (item.evidence) return [["Интерфейс Mac",item.interface],...item.evidence.map(info=>[
+    item.kind==="route" ? "Следующий узел" : info.source,info.host
+  ])];
   if (cable) return item.ports.map((port,index)=>{
     const host=liveBoard.devices.find(device=>device.id===(index===0?item.a:item.b));
     return [host.name,port];
@@ -789,6 +828,8 @@ function liveDetails(item,cable,isLima) {
     ...liveBoard.cables.filter(link=>link.a===item.id || link.b===item.id).map(link=>{
       const side=link.a===item.id ? 0 : 1;
       const neighbor=liveBoard.devices.find(device=>device.id===(side===0?link.b:link.a));
+      if (link.kind==="route") return ["IP-маршрут · "+link.interface,neighbor.name];
+      if (link.kind==="neighbor") return ["Соседство · "+link.interface,neighbor.name];
       return [link.ports[side],neighbor.name+" · "+link.ports[1-side]];
     })];
 }
@@ -1040,6 +1081,14 @@ function updateDiscovery() {
     nativeRequest("stopDiscovery");
   }
 }
+window.netSwarmNetworkChanged=()=>{
+  hardware={neighbors:[],sources:[],nodes:[],links:[]};
+  hardwareCheckedAt=null;
+  if (discoveryActive) {
+    render();
+    restartDiscoveryPoll();
+  }
+};
 if (!mac) document.addEventListener("visibilitychange",syncLive);
 const lldpForm=byId("lldp-form");
 lldpForm.elements.version.addEventListener("change",()=>{

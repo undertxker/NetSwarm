@@ -332,6 +332,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private let deviceKey = "netSwarmDevices"
     private let simulationKey = "netSwarmSimulation"
     private var discovery: Discovery?
+    private var pathMonitor: NWPathMonitor?
+    private var firstNetworkPath = true
     private var lldpSources: [String: LLDPSource] = [:]
     private let links = ["client-r1", "r1-r2", "r2-r4", "r1-r3", "r3-r4", "r4-server"]
     private let nodes = ["client", "r1", "r2", "r3", "r4", "server"]
@@ -441,6 +443,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["ok": true])
         case "startDiscovery":
             if discovery == nil { discovery = Discovery() }
+            monitorNetwork()
             reply(id, ["ok": true])
         case "stopDiscovery":
             discovery = nil
@@ -510,6 +513,25 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         }
     }
 
+    private func monitorNetwork() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if firstNetworkPath {
+                    firstNetworkPath = false
+                    return
+                }
+                lldpSources.removeAll()
+                if discovery != nil { discovery = Discovery() }
+                web.evaluateJavaScript("window.netSwarmNetworkChanged?.()", completionHandler: nil)
+            }
+        }
+        pathMonitor = monitor
+        monitor.start(queue: DispatchQueue(label: "ru.netswarm.network-path"))
+    }
+
     private func runLab(_ arguments: [String], id: String) {
         labQueue.async { [self] in
             do {
@@ -557,42 +579,83 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
 
     private func readNeighbors(_ services: [[String: String]], id: String) {
         probeQueue.async { [self] in
-            var neighbors = localAddresses() + services
+            let local = localAddresses()
+            let interfaces = Set(local.compactMap { $0["interface"] })
+            var neighbors = local + services
             let arp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/arp"), ["-an"], timeout: 3)
             let ndp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/ndp"), ["-an"], timeout: 3)
-            let routes = try? runCommand(URL(fileURLWithPath: "/usr/sbin/netstat"), ["-rn", "-f", "inet"], timeout: 3)
-            let gatewayRows = String(decoding: routes?.stdout ?? Data(), as: UTF8.self).split(separator: "\n")
-            let gateways = Set(gatewayRows.compactMap { line -> String? in
-                let fields = line.split(whereSeparator: \.isWhitespace)
-                guard fields.count >= 4, fields[0] == "default", IPv4Address(String(fields[1])) != nil else { return nil }
-                return String(fields[1]) + "|" + String(fields[3])
-            })
+            let gateways = ["inet", "inet6"].flatMap { family -> [[String: String]] in
+                let routes = try? runCommand(URL(fileURLWithPath: "/usr/sbin/netstat"), ["-rn", "-f", family], timeout: 3)
+                return String(decoding: routes?.stdout ?? Data(), as: UTF8.self).split(separator: "\n").compactMap { line in
+                    let fields = line.split(whereSeparator: \.isWhitespace)
+                    guard fields.count >= 4, fields[0] == "default", interfaces.contains(String(fields[3])),
+                          let address = fields[1].split(separator: "%").first,
+                          IPv4Address(String(address)) != nil || IPv6Address(String(address)) != nil else { return nil }
+                    return ["host": String(fields[1]), "interface": String(fields[3]), "name": "Маршрутизатор",
+                            "role": "gateway", "source": "Маршрутизация"]
+                }
+            }
+            let gatewayKeys = Set(gateways.compactMap(neighborKey))
+            var seen = Set<String>()
             let arpOutput = String(decoding: arp?.stdout ?? Data(), as: UTF8.self)
             for line in arpOutput.split(separator: "\n") {
                 let fields = line.split(whereSeparator: \.isWhitespace)
                 guard fields.count >= 6, fields[1].hasPrefix("("), fields[1].hasSuffix(")"), fields[4] == "on" else { continue }
                 let (host, mac, interface) = (String(fields[1].dropFirst().dropLast()), String(fields[3]), String(fields[5]))
                 guard let address = IPv4Address(host), !address.isMulticast,
-                      !mac.hasPrefix("("), mac != "ff:ff:ff:ff:ff:ff" else { continue }
+                      interfaces.contains(interface), !mac.hasPrefix("("), mac != "ff:ff:ff:ff:ff:ff" else { continue }
+                let key = host + "|" + interface
+                let gateway = gatewayKeys.contains(key)
+                guard gateway || local.contains(where: { $0["interface"] == interface && sameIPv4Subnet(address, $0) }) else { continue }
                 var entry = ["host": host, "interface": interface, "mac": mac, "source": "ARP"]
-                if gateways.contains(host + "|" + interface) {
-                    entry["name"] = "Шлюз"
+                if gateway {
+                    entry["name"] = "Маршрутизатор"
                     entry["role"] = "gateway"
                 }
                 neighbors.append(entry)
+                seen.insert(key)
             }
             let ndpOutput = String(decoding: ndp?.stdout ?? Data(), as: UTF8.self)
             for line in ndpOutput.split(separator: "\n").dropFirst() {
                 let fields = line.split(whereSeparator: \.isWhitespace)
                 guard fields.count >= 4, !fields[1].hasPrefix("("), fields[1].contains(":"),
-                      fields[3] != "permanent", fields[3] != "expired" else { continue }
-                let endpoint = fields[0].split(separator: "%", maxSplits: 1)[0]
+                      fields[3] != "permanent", fields[3] != "expired", interfaces.contains(String(fields[2])),
+                      let endpoint = fields[0].split(separator: "%", maxSplits: 1).first else { continue }
                 guard let address = IPv6Address(String(endpoint)), !address.isMulticast else { continue }
-                neighbors.append(["host": String(fields[0]), "interface": String(fields[2]),
-                                  "mac": String(fields[1]), "source": "NDP"])
+                var entry = ["host": String(fields[0]), "interface": String(fields[2]), "mac": String(fields[1]), "source": "NDP"]
+                let key = String(fields[0]) + "|" + String(fields[2])
+                if gatewayKeys.contains(key) {
+                    entry["name"] = "Маршрутизатор"
+                    entry["role"] = "gateway"
+                }
+                neighbors.append(entry)
+                seen.insert(key)
+            }
+            for gateway in gateways {
+                if let key = neighborKey(gateway), seen.insert(key).inserted { neighbors.append(gateway) }
             }
             reply(id, ["neighbors": neighbors])
         }
+    }
+
+    private func neighborKey(_ row: [String: String]) -> String? {
+        guard let host = row["host"], let interface = row["interface"] else { return nil }
+        return host + "|" + interface
+    }
+
+    private func sameIPv4Subnet(_ address: IPv4Address, _ local: [String: String]) -> Bool {
+        guard let host = local["host"].flatMap(IPv4Address.init(_:)),
+              let mask = local["mask"].flatMap(IPv4Address.init(_:)) else { return false }
+        return zip(zip(address.rawValue, host.rawValue), mask.rawValue).allSatisfy { pair, bits in
+            pair.0 & bits == pair.1 & bits
+        }
+    }
+
+    private func numericHost(_ address: UnsafePointer<sockaddr>) -> String? {
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
+                          nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+        return String(cString: host)
     }
 
     private func localAddresses() -> [[String: String]] {
@@ -603,16 +666,18 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         var results: [[String: String]] = []
         while let item = cursor?.pointee {
             cursor = item.ifa_next
-            guard let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
-                  item.ifa_flags & UInt32(IFF_UP) != 0, let rawName = item.ifa_name else { continue }
+            guard let address = item.ifa_addr, [UInt8(AF_INET), UInt8(AF_INET6)].contains(address.pointee.sa_family),
+                  item.ifa_flags & UInt32(IFF_UP) != 0, item.ifa_flags & UInt32(IFF_RUNNING) != 0,
+                  let rawName = item.ifa_name else { continue }
             let interface = String(cString: rawName)
-            guard ["en", "bridge", "bond"].contains(where: interface.hasPrefix) else { continue }
-            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
-                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            results.append(["host": String(cString: host), "interface": interface, "name": "Этот Mac", "role": "local", "source": "Mac"])
+            guard ["en", "bridge", "bond"].contains(where: interface.hasPrefix), let host = numericHost(address) else { continue }
+            var entry = ["host": host, "interface": interface, "name": "Этот Mac", "role": "local", "source": "Mac"]
+            if address.pointee.sa_family == UInt8(AF_INET), let mask = item.ifa_netmask {
+                entry["mask"] = numericHost(mask)
+            }
+            results.append(entry)
         }
-        return results
+        return results.sorted { ($0["mask"] == nil ? 1 : 0) < ($1["mask"] == nil ? 1 : 0) }
     }
 
     private func field(_ key: String, in data: [String: Any]) -> String {
