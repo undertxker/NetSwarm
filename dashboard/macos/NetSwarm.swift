@@ -141,11 +141,13 @@ struct LLDPReport {
     let host: String
     let nodes: [[String: String]]
     let links: [[String: Any]]
+    let forwarding: [[String: String]]
     let error: String?
 }
 
 enum LLDP {
     static let root = ".1.0.8802.1.1.2.1"
+    private static let forwardingRoot = ".1.3.6.1.2.1.17.4.3.1"
 
     static func read(_ source: LLDPSource) -> LLDPReport {
         do {
@@ -160,19 +162,22 @@ enum LLDP {
             environment["SNMPCONFPATH"] = folder.path
             environment["SNMP_PERSISTENT_DIR"] = folder.path
             environment["MIBS"] = ""
-            let output = try runCommand(URL(fileURLWithPath: "/usr/bin/snmpbulkwalk"),
-                                        ["-v", source.version, "-Onx", "-t", "1", "-r", "0",
-                                         "udp:" + source.host + ":161", root], environment: environment, timeout: 4)
-            guard output.status == 0 else {
-                throw OperationError("SNMP не ответил или отклонил запрос.")
+            func walk(_ oid: String, timeout: TimeInterval) throws -> String {
+                let output = try runCommand(URL(fileURLWithPath: "/usr/bin/snmpbulkwalk"),
+                                            ["-v", source.version, "-Onx", "-t", "1", "-r", "0",
+                                             "udp:" + source.host + ":161", oid], environment: environment, timeout: timeout)
+                guard output.status == 0 else { throw OperationError("SNMP не ответил или отклонил запрос.") }
+                return String(decoding: output.stdout, as: UTF8.self)
             }
-            return try parse(String(decoding: output.stdout, as: UTF8.self), host: source.host)
+            let output = try walk(root, timeout: 4)
+            let forwarding = (try? walk(forwardingRoot, timeout: 3)) ?? ""
+            return try parse(output, host: source.host, forwarding: forwarding)
         } catch {
-            return LLDPReport(host: source.host, nodes: [], links: [], error: error.localizedDescription)
+            return LLDPReport(host: source.host, nodes: [], links: [], forwarding: [], error: error.localizedDescription)
         }
     }
 
-    private static func values(_ output: String) -> [String: String] {
+    private static func values(_ output: String, root: String) -> [String: String] {
         var entries: [String: String] = [:]
         var key: String?
         for line in output.split(separator: "\n") {
@@ -225,30 +230,70 @@ enum LLDP {
         return text(raw)
     }
 
-    static func parse(_ output: String, host: String) throws -> LLDPReport {
-        let entries = values(output)
+    private static func managementAddresses(_ entries: [String: String]) -> [String: String] {
+        let prefix = "4.2.1.3."
+        var addresses: [String: String] = [:]
+        for key in entries.keys.sorted() where key.hasPrefix(prefix) {
+            let index = key.dropFirst(prefix.count).split(separator: ".")
+            guard index.count == 9, index[3] == "1", index[4] == "4" else { continue }
+            let octets = index.suffix(4).compactMap { UInt8($0) }
+            guard octets.count == 4, (1...223).contains(octets[0]), octets[0] != 127 else { continue }
+            let row = index.prefix(3).joined(separator: ".")
+            if addresses[row] == nil { addresses[row] = octets.map(String.init).joined(separator: ".") }
+        }
+        return addresses
+    }
+
+    private static func roles(_ value: String?) -> String? {
+        guard let mask = bytes(value)?.first else { return nil }
+        let roles = [(0x08, "Маршрутизатор"), (0x20, "Коммутатор"), (0x10, "Точка доступа")]
+            .compactMap { bit, label in Int(mask) & bit != 0 ? label : nil }
+        return roles.isEmpty ? nil : roles.joined(separator: " / ")
+    }
+
+    private static func learnedMACs(_ output: String, device: String) -> [[String: String]] {
+        let entries = values(output, root: forwardingRoot)
+        return entries.keys.sorted().compactMap { key in
+            guard key.hasPrefix("2.") else { return nil }
+            let suffix = key.dropFirst(2)
+            let octets = suffix.split(separator: ".").compactMap { UInt8($0) }
+            guard octets.count == 6, octets[0] & 1 == 0,
+                  entries["3." + suffix]?.split(separator: " ").last == "3",
+                  let portValue = entries[key]?.split(separator: " ").last, let port = UInt16(portValue), port > 0 else { return nil }
+            let mac = octets.map { String(format: "%02x", Int($0)) }.joined(separator: ":")
+            return ["device": device, "mac": mac, "port": String(port)]
+        }
+    }
+
+    static func parse(_ output: String, host: String, forwarding: String = "") throws -> LLDPReport {
+        let entries = values(output, root: root)
         guard var local = node(entries["3.2.0"], subtype: entries["3.1.0"], name: text(entries["3.3.0"]) ?? host),
               let localID = local["id"] else {
             throw OperationError("Устройство не вернуло идентификатор LLDP-MIB.")
         }
         local["host"] = host
+        local["role"] = roles(entries["3.6.0"])
         var nodes: [[String: String]] = [local]
         var links: [[String: Any]] = []
+        let management = managementAddresses(entries)
         let chassisPrefix = "4.1.1.5."
         for key in entries.keys.sorted() where key.hasPrefix(chassisPrefix) {
             let row = String(key.dropFirst(chassisPrefix.count))
             let index = row.split(separator: ".")
             guard index.count == 3,
-                  let remote = node(entries[key], subtype: entries["4.1.1.4." + row], name: text(entries["4.1.1.9." + row])),
+                  var remote = node(entries[key], subtype: entries["4.1.1.4." + row], name: text(entries["4.1.1.9." + row])),
                   let remoteID = remote["id"], localID != remoteID,
                   let remotePort = port(entries["4.1.1.7." + row], subtype: entries["4.1.1.6." + row]) else { continue }
             let portNumber = String(index[1])
             let localPort = port(entries["3.7.1.3." + portNumber], subtype: entries["3.7.1.2." + portNumber])
                 ?? "LLDP-порт " + portNumber
+            remote["managementIP"] = management[row]
+            remote["role"] = roles(entries["4.1.1.12." + row])
             nodes.append(remote)
             links.append(["a": localID, "b": remoteID, "ports": [localPort, remotePort]])
         }
-        return LLDPReport(host: host, nodes: nodes, links: links, error: nil)
+        return LLDPReport(host: host, nodes: nodes, links: links,
+                          forwarding: learnedMACs(forwarding, device: localID), error: nil)
     }
 
     static func topology(_ reports: [LLDPReport]) -> [String: Any] {
@@ -256,10 +301,14 @@ enum LLDP {
         var cables: [String: [String: Any]] = [:]
         var sources: [[String: String]] = []
         for report in reports {
-            sources.append(["host": report.host, "status": report.error ?? "Связей LLDP: \(report.links.count)"])
+            sources.append(["host": report.host, "status": report.error ??
+                "Связей LLDP: \(report.links.count) · MAC в таблице моста: \(report.forwarding.count)"])
             for node in report.nodes {
                 guard let id = node["id"] else { continue }
-                if nodes[id] == nil || node["host"] != nil { nodes[id] = node }
+                let existing = nodes[id] ?? [:]
+                nodes[id] = existing.merging(node) { current, new in
+                    node["host"] != nil || existing["host"] == nil ? new : current
+                }
             }
             for cable in report.links {
                 guard let a = cable["a"] as? String, let b = cable["b"] as? String,
@@ -271,7 +320,8 @@ enum LLDP {
             }
         }
         return ["nodes": nodes.keys.sorted().compactMap { nodes[$0] },
-                "links": cables.keys.sorted().compactMap { cables[$0] }, "sources": sources]
+                "links": cables.keys.sorted().compactMap { cables[$0] },
+                "forwarding": reports.flatMap(\.forwarding), "sources": sources]
     }
 }
 
