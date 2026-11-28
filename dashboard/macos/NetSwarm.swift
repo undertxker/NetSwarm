@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Network
+import UniformTypeIdentifiers
 import WebKit
 
 struct Device: Codable {
@@ -29,18 +30,21 @@ struct Device: Codable {
     }
 }
 
+private func projectFolders() -> [URL] {
+    let resources = Bundle.main
+    let parent = resources.bundleURL.deletingLastPathComponent()
+    var folders = [parent, parent.deletingLastPathComponent()]
+    if let path = resources.object(forInfoDictionaryKey: "NetSwarmWorkspace") as? String, !path.isEmpty {
+        folders.append(URL(fileURLWithPath: path, isDirectory: true))
+    }
+    return folders
+}
+
 struct Lab {
     let executable: URL
     let home: URL
-
     static func installed() -> Lab? {
-        let resources = Bundle.main
-        let parent = resources.bundleURL.deletingLastPathComponent()
-        var workspaces = [parent, parent.deletingLastPathComponent()]
-        if let path = resources.object(forInfoDictionaryKey: "NetSwarmWorkspace") as? String {
-            workspaces.append(URL(fileURLWithPath: path, isDirectory: true))
-        }
-        let workspaceLabs = workspaces.map {
+        let workspaceLabs = projectFolders().map {
             Lab(executable: $0.appendingPathComponent("work/lima-bin/bin/limactl"),
                 home: $0.appendingPathComponent("work/lm"))
         }
@@ -52,6 +56,20 @@ struct Lab {
             FileManager.default.isExecutableFile(atPath: $0.executable.path) &&
                 FileManager.default.fileExists(atPath: $0.home.appendingPathComponent("netswarm/lima.yaml").path)
         }
+    }
+}
+
+struct AgentRuntime {
+    let executable: URL
+    let weights: URL
+
+    static func installed() -> AgentRuntime? {
+        guard let runtime = Bundle.main.resourceURL?.appendingPathComponent("agent-runtime") else { return nil }
+        let executable = runtime.appendingPathComponent("llama-server")
+        let weights = runtime.appendingPathComponent("qwen2.5-3b-instruct-q4_k_m.gguf")
+        guard FileManager.default.isExecutableFile(atPath: executable.path),
+              FileManager.default.isReadableFile(atPath: weights.path) else { return nil }
+        return AgentRuntime(executable: executable, weights: weights)
     }
 }
 
@@ -519,6 +537,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private let links = ["client-r1", "r1-r2", "r2-r4", "r1-r3", "r3-r4", "r4-server"]
     private let nodes = ["client", "r1", "r2", "r3", "r4", "server"]
     private var devices: [Device] = []
+    private var selectedAgentInput: URL?
+    private var agentReport: Data?
+    private var agentBusy = false
     private var window: NSWindow!
     private var web: WKWebView!
     private var dashboard: URL!
@@ -614,6 +635,22 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             ], limaHome: lab.home, id: id)
         case "listDevices":
             reply(id, ["devices": try encodedDevices(devices)])
+        case "agentSetup":
+            reply(id, agentSetup())
+        case "agentPick", "agentExample", "agentRun", "agentSave":
+            guard !agentBusy else { throw OperationError("Анализ уже выполняется.") }
+            switch action {
+            case "agentPick":
+                chooseAgentInput(id: id)
+            case "agentExample":
+                selectedAgentInput = nil
+                agentReport = nil
+                reply(id, agentSetup())
+            case "agentRun":
+                try runAgents(mode: field("mode", in: data), id: id)
+            default:
+                try saveAgentReport(id: id)
+            }
         case "loadSimulation":
             reply(id, ["model": UserDefaults.standard.string(forKey: simulationKey) ?? ""])
         case "saveSimulation":
@@ -703,6 +740,124 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             }
         default:
             throw OperationError("Действие не поддерживается.")
+        }
+    }
+
+    private var agentInput: URL? {
+        selectedAgentInput ?? Bundle.main.resourceURL?.appendingPathComponent("agent-example", isDirectory: true)
+    }
+
+    private func agentSetup() -> [String: Any] {
+        ["input": selectedAgentInput?.lastPathComponent ?? "Пример Lima · Смена маршрута",
+         "example": selectedAgentInput == nil,
+         "model": AgentRuntime.installed() != nil ? "Qwen 3B · локальный запуск" : "llama-server · 127.0.0.1:11435"]
+    }
+
+    private func chooseAgentInput(id: String) {
+        let panel = NSOpenPanel()
+        panel.message = "Выбери журнал JSONL или папку прогона с файлом probes.jsonl."
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        if let jsonLines = UTType(filenameExtension: "jsonl") { panel.allowedContentTypes = [jsonLines] }
+        panel.directoryURL = selectedAgentInput?.deletingLastPathComponent() ?? projectFolders().map {
+            $0.appendingPathComponent("outputs/NetSwarm/results", isDirectory: true)
+        }.first { FileManager.default.fileExists(atPath: $0.path) }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            guard response == .OK, let selection = panel.url else {
+                reply(id, ["cancelled": true])
+                return
+            }
+            var isDirectory: ObjCBool = false
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: selection.path, isDirectory: &isDirectory),
+                  fm.isReadableFile(atPath: (isDirectory.boolValue ? selection.appendingPathComponent("probes.jsonl") : selection).path) else {
+                reply(id, ["error": "Журнал HTTP-проб недоступен."])
+                return
+            }
+            selectedAgentInput = selection
+            agentReport = nil
+            reply(id, agentSetup())
+        }
+    }
+
+    private func runAgents(mode: String, id: String) throws {
+        guard ["rules", "single", "team"].contains(mode), let input = agentInput,
+              let bridge = Bundle.main.url(forResource: "agent_bridge", withExtension: "py") else {
+            throw OperationError("Выбери журнал и режим анализа.")
+        }
+        agentBusy = true
+        agentReport = nil
+        let userSelected = selectedAgentInput != nil
+        var arguments = ["--mode", mode]
+        if mode != "rules", let runtime = AgentRuntime.installed() {
+            arguments += ["--runtime", runtime.executable.path, "--weights", runtime.weights.path]
+        }
+        let command = arguments
+        probeQueue.async { [self] in
+            let result: Result<([String: Any], Data), Error> = Result {
+                let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                defer { try? FileManager.default.removeItem(at: staging) }
+                let source = userSelected ? try snapshotAgentInput(input, to: staging) : input
+                let output = try runCommand(URL(fileURLWithPath: "/usr/bin/python3"),
+                                            ["-B", bridge.path, source.path] + command, timeout: 110)
+                guard output.status == 0 else {
+                    let detail = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw OperationError(detail.isEmpty ? "Анализ завершился с ошибкой." : String(detail.suffix(650)))
+                }
+                guard let report = try JSONSerialization.jsonObject(with: output.stdout) as? [String: Any] else {
+                    throw OperationError("Не удалось прочитать отчёт агентов.")
+                }
+                return (report, output.stdout)
+            }
+            DispatchQueue.main.async { [self] in
+                agentBusy = false
+                switch result {
+                case .success(let (report, data)):
+                    agentReport = data
+                    reply(id, ["report": report])
+                case .failure(let error):
+                    reply(id, ["error": error.localizedDescription])
+                }
+            }
+        }
+    }
+
+    private func snapshotAgentInput(_ input: URL, to folder: URL) throws -> URL {
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let isDirectory = try input.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+        let journal = isDirectory ? input.appendingPathComponent("probes.jsonl") : input
+        try Data(contentsOf: journal, options: .mappedIfSafe).write(to: folder.appendingPathComponent("probes.jsonl"))
+        if isDirectory {
+            for file in ["route-before.txt", "route-backup.txt", "route-after.txt"] {
+                let snapshot = input.appendingPathComponent(file)
+                if fm.fileExists(atPath: snapshot.path) {
+                    try Data(contentsOf: snapshot).write(to: folder.appendingPathComponent(file))
+                }
+            }
+        }
+        return folder
+    }
+
+    private func saveAgentReport(id: String) throws {
+        guard let report = agentReport else { throw OperationError("Сначала запусти анализ.") }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "NetSwarm-анализ.json"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            guard response == .OK, let destination = panel.url else {
+                reply(id, ["cancelled": true])
+                return
+            }
+            do {
+                try report.write(to: destination, options: .atomic)
+                reply(id, ["saved": destination.lastPathComponent])
+            } catch {
+                reply(id, ["error": error.localizedDescription])
+            }
         }
     }
 

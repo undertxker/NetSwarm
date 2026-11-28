@@ -288,8 +288,10 @@ def analyze(mode, telemetry, model=None):
         conclusion.update(observation=OBSERVATIONS[observation["observation"]],
                           diagnosis=DIAGNOSES[diagnosis["diagnosis"]],
                           next_check=NEXT_CHECKS[diagnosis["next_check"]])
+    findings = {role: {field: labels[decision[field]] for field, labels in ROLE_FIELDS[role].items()}
+                for role, decision in roles.items()}
     return {"mode": mode, "model": model.model if model else None, "telemetry": telemetry,
-            "agents": roles, "verdict": verdict, "validation_issues": problems, "conclusion": conclusion,
+            "agents": roles, "findings": findings, "verdict": verdict, "validation_issues": problems, "conclusion": conclusion,
             "analysis_ms": round((time.monotonic() - start) * 1000, 3)}
 
 

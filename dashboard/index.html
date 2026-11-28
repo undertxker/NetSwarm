@@ -141,6 +141,19 @@ h3 {font-size:15px}
 .probe-table th {color:var(--mute);white-space:nowrap;font-weight:500}
 .probe-table td:nth-child(-n+3) {white-space:nowrap}
 .probe-table td small {display:block;color:var(--mute)}
+.agent-toolbar {display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px}
+.agent-input {flex:1;min-width:220px;display:grid;gap:6px}
+.agent-input strong {overflow-wrap:anywhere}
+.agent-actions {display:flex;gap:8px;flex-wrap:wrap}
+.agent-status {margin:12px 0;min-height:20px}
+.agent-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px}
+.agent-card {padding:14px;overflow-wrap:anywhere}
+.agent-card h2 {margin-bottom:7px;font-size:16px}
+.agent-card p {margin:4px 0}
+.agent-card dl {margin:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px 12px}
+.agent-card dt {color:var(--mute)}
+.agent-card dd {margin:0;text-align:right}
+.agent-issues {margin:8px 0 15px;padding-left:22px}
 .lldp-sources {margin:8px 0 0;padding:0;list-style:none}
 .lldp-sources li {display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--edge);padding:7px 0}
 .editor-empty {position:absolute;inset:42% 10% auto;text-align:center;color:var(--mute);pointer-events:none}
@@ -162,6 +175,7 @@ h3 {font-size:15px}
     <button type="button" data-mode="demo" aria-pressed="true">Демонстрация</button>
     <button type="button" data-mode="editor" aria-pressed="false">Симуляция</button>
     <button type="button" data-mode="live" aria-pressed="false">Сетевой стенд</button>
+    <button type="button" data-mode="agents" aria-pressed="false" hidden>ИИ-агенты</button>
   </div>
 </header>
 <main id="lab-page">
@@ -350,6 +364,38 @@ h3 {font-size:15px}
     </div>
   </fieldset>
 </main>
+<main id="agents-page" hidden>
+  <div class="live-heading">
+    <div><h1>ИИ-агенты</h1><p class="sub">Анализ журналов HTTP-проб и снимков маршрута на Mac.</p></div>
+  </div>
+  <section class="surface agent-toolbar" aria-label="Настройки анализа">
+    <div class="agent-input">
+      <span class="meta">Журнал</span>
+      <strong id="agent-input-name">Пример Lima</strong>
+      <div class="agent-actions">
+        <button type="button" class="button" id="agent-pick">Открыть журнал…</button>
+        <button type="button" class="button" id="agent-example" hidden>Использовать пример</button>
+      </div>
+    </div>
+    <label class="form-label">Режим анализа
+      <select id="agent-mode">
+        <option value="team">Команда из трёх агентов</option>
+        <option value="single">Один агент</option>
+        <option value="rules">Автоматизация на правилах</option>
+      </select>
+    </label>
+    <button type="button" class="button" id="agent-run" disabled>Запустить анализ</button>
+  </section>
+  <p class="meta agent-status" id="agent-status" role="status"></p>
+  <section id="agent-report" hidden>
+    <div class="live-heading">
+      <div><h2 id="agent-report-title"></h2><p class="meta" id="agent-verdict"></p></div>
+      <button type="button" class="button" id="agent-save">Сохранить JSON…</button>
+    </div>
+    <ul class="agent-issues failed" id="agent-issues" hidden></ul>
+    <div class="agent-grid" id="agent-evidence"></div>
+  </section>
+</main>
 </div>
 <script>
 const native = window.webkit?.messageHandlers?.netSwarm;
@@ -365,10 +411,11 @@ window.receiveNative = (id, result) => {
 function nativeRequest(action, data={}) {
   const id = String(++requestNumber);
   return new Promise(resolve => {
-    const timer = setTimeout(() => {
+    const timeout=action==="start" ? 170000 : action==="searchLAN" || action==="agentRun" ? 120000 : 65000;
+    const timer = ["agentPick","agentSave"].includes(action) ? null : setTimeout(() => {
       requests.delete(id);
       resolve({error:"Приложение не получило ответ вовремя."});
-    }, action==="start" ? 170000 : action==="searchLAN" ? 120000 : 65000);
+    }, timeout);
     requests.set(id,{resolve,timer});
     native.postMessage({id,action,data});
   });
@@ -497,7 +544,8 @@ function render() {
   byId("lab-page").hidden=mode!=="demo";
   byId("live-page").hidden=mode!=="live";
   byId("editor-page").hidden=mode!=="editor";
-  if (mode==="editor") return;
+  byId("agents-page").hidden=mode!=="agents";
+  if (mode==="editor" || mode==="agents") return;
   if (mode==="live") {
     liveBoard=liveSource==="lima"?limaBoard(live):lanBoard();
     renderLive();
@@ -1741,7 +1789,111 @@ byId("example-model").addEventListener("click",()=>{
   selectedModel="";
   updateModel();
 });
+const agentModeNames={team:"Команда агентов",single:"Один агент",rules:"Автоматизация на правилах"};
+const agentRoleNames={observer:"Наблюдатель",diagnostician:"Диагност",verifier:"Проверяющий",single:"Вывод агента"};
+const evidenceNames={http:"HTTP-пробы",routes:"снимки маршрутов"};
+let agentSetupInfo=null;
+let agentPending=false;
+function refreshAgentControls() {
+  const ready=Boolean(agentSetupInfo);
+  byId("agent-run").disabled=!ready || agentPending;
+  byId("agent-pick").disabled=agentPending;
+  byId("agent-example").disabled=agentPending;
+  byId("agent-mode").disabled=agentPending;
+  if (!ready) return;
+  byId("agent-input-name").textContent=agentSetupInfo.input;
+  byId("agent-example").hidden=agentSetupInfo.example;
+}
+function agentStatus(message,failed=false) {
+  const status=byId("agent-status");
+  status.textContent=message;
+  status.classList.toggle("failed",failed);
+}
+function agentIdleMessage() {
+  return byId("agent-mode").value==="rules" ? "Запуск без языковой модели" : agentSetupInfo?.model;
+}
+async function loadAgentSetup(action="agentSetup") {
+  const info=await nativeRequest(action);
+  if (info.cancelled) return;
+  if (info.error) { agentStatus(info.error,true); return; }
+  agentSetupInfo=info;
+  refreshAgentControls();
+  if (action!=="agentSetup") byId("agent-report").hidden=true;
+  if (!agentPending && byId("agent-report").hidden) agentStatus(agentIdleMessage());
+}
+function agentCard(title) {
+  const card=document.createElement("section"),heading=document.createElement("h2");
+  card.className="surface agent-card";
+  heading.textContent=title;
+  card.append(heading);
+  return card;
+}
+function showAgentReport(report) {
+  byId("agent-report").hidden=false;
+  byId("agent-report-title").textContent=agentModeNames[report.mode];
+  const verdict=byId("agent-verdict");
+  verdict.textContent=report.conclusion.verdict;
+  verdict.classList.toggle("failed",report.verdict==="review");
+  const issues=byId("agent-issues");
+  issues.hidden=!report.validation_issues.length;
+  issues.replaceChildren(...report.validation_issues.map(issue=>{
+    const item=document.createElement("li");
+    item.textContent=issue;
+    return item;
+  }));
+  const http=report.telemetry.http, routes=report.telemetry.routes;
+  const test=agentCard("Измерения"), stats=document.createElement("dl");
+  for (const [label,value] of [["HTTP-проб",http.samples],["Успешных",http.successful],["Неудачных",http.failed],
+      ["Завершённых перебоев",http.observed_interruptions.length],
+      ...Object.entries({before:"Маршрут до",during:"Маршрут во время",after:"Маршрут после"})
+        .filter(([moment])=>routes[moment]).map(([moment,label])=>[label,routes[moment].next_hop])]) {
+    const term=document.createElement("dt"),description=document.createElement("dd");
+    term.textContent=label;
+    description.textContent=value;
+    stats.append(term,description);
+  }
+  test.append(stats);
+  const cards=report.mode==="rules" ? [["Правила",report.conclusion,[]]] :
+    Object.entries(report.findings).map(([role,findings])=>[agentRoleNames[role],findings,report.agents[role].evidence]);
+  byId("agent-evidence").replaceChildren(test,...cards.map(([title,findings,evidence])=>{
+    const card=agentCard(title);
+    for (const finding of Object.values(findings)) {
+      const item=document.createElement("p");
+      item.textContent=finding;
+      card.append(item);
+    }
+    if (evidence.length) {
+      const source=document.createElement("p");
+      source.className="meta";
+      source.textContent=evidence.map(key=>evidenceNames[key]).join(" · ");
+      card.append(source);
+    }
+    return card;
+  }));
+}
+byId("agent-pick").addEventListener("click",()=>loadAgentSetup("agentPick"));
+byId("agent-example").addEventListener("click",()=>loadAgentSetup("agentExample"));
+byId("agent-mode").addEventListener("change",()=>agentStatus(agentIdleMessage()));
+byId("agent-run").addEventListener("click",async()=>{
+  const mode=byId("agent-mode").value;
+  agentPending=true;
+  refreshAgentControls();
+  byId("agent-report").hidden=true;
+  agentStatus(mode==="rules" ? "Читаю журнал…" : "Готовлю локальную модель и анализирую журнал…");
+  const answer=await nativeRequest("agentRun",{mode});
+  agentPending=false;
+  refreshAgentControls();
+  if (answer.error) { agentStatus(answer.error,true); return; }
+  showAgentReport(answer.report);
+  agentStatus("Анализ завершён за "+(answer.report.analysis_ms/1000).toLocaleString("ru-RU",{maximumFractionDigits:2})+" с");
+});
+byId("agent-save").addEventListener("click",async()=>{
+  const result=await nativeRequest("agentSave");
+  if (result.error) agentStatus(result.error,true);
+  else if (result.saved) agentStatus("Сохранён файл "+result.saved);
+});
 for (const button of document.querySelectorAll("[data-mode]")) {
+  if (button.dataset.mode==="agents") button.hidden=!mac;
   if (button.dataset.mode==="live" && !mac && !localServer) {
     button.disabled=true;
     button.title="Запусти NetSwarm-Интерфейс.command для подключения к стенду.";
@@ -1755,6 +1907,7 @@ for (const button of document.querySelectorAll("[data-mode]")) {
     syncLive();
     render();
     if (mode==="editor") initializeEditor();
+    if (mode==="agents") loadAgentSetup();
   });
 }
 appendEvent("Исходная топология · R1 → R2 → R4","demo");
