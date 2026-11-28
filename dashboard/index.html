@@ -139,7 +139,7 @@ h3 {font-size:15px}
 .probe-table {width:100%;border-collapse:collapse;text-align:left;font-size:13px}
 .probe-table th,.probe-table td {padding:8px 10px;border-bottom:1px solid var(--edge);vertical-align:top}
 .probe-table th {color:var(--mute);white-space:nowrap;font-weight:500}
-.probe-table td:first-child,.probe-table td:nth-child(2) {white-space:nowrap}
+.probe-table td:nth-child(-n+3) {white-space:nowrap}
 .probe-table td small {display:block;color:var(--mute)}
 .lldp-sources {margin:8px 0 0;padding:0;list-style:none}
 .lldp-sources li {display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--edge);padding:7px 0}
@@ -259,7 +259,7 @@ h3 {font-size:15px}
   <p class="sub" id="lan-probes-empty">Ожидание проверок найденных устройств.</p>
   <div class="surface probe-table-wrap" id="lan-probes" hidden>
     <table class="probe-table" aria-label="Результаты ping в локальной сети">
-      <thead><tr><th scope="col">IP</th><th scope="col">MAC</th><th scope="col">Производитель</th><th scope="col">Имя в сети</th><th scope="col">Последняя проверка</th></tr></thead>
+      <thead><tr><th scope="col">IP</th><th scope="col">MAC</th><th scope="col">OUI / префикс IEEE</th><th scope="col">Производитель</th><th scope="col">Имя в сети</th><th scope="col">Последняя проверка</th></tr></thead>
       <tbody id="lan-probe-rows"></tbody>
     </table>
   </div>
@@ -629,8 +629,12 @@ function lanBoard() {
     if (macAddress) {
       chassis.set(macAddress,peer);
       peer.mac ??= macAddress;
-      peer.vendor ??= info.vendor;
-      peer.macKind ??= info.macKind;
+      if (peer.mac===macAddress) {
+        peer.vendor ??= info.vendor;
+        peer.macKind ??= info.macKind;
+        peer.macPrefix ??= info.macPrefix;
+        peer.macRegistry ??= info.macRegistry;
+      }
     }
     addresses.set(info.host,peer);
     if (!peer.host) peer.host=info.host;
@@ -964,7 +968,8 @@ function liveDetails(item,cable,isLima) {
   });
   return [...(item.host ? [[item.equipment && item.managementHost ? "IPv4 управления" : "Адрес",item.host]] : []),
     ...(item.role ? [["Роль по LLDP",item.role]] : []),...(item.mac ? [["MAC",item.mac]] : []),
-    ...(item.mac && (item.vendor || item.macKind) ? [["Производитель",item.vendor || "Локальный MAC"]] : []),
+    ...(item.macPrefix ? [["OUI / префикс IEEE",formatMACPrefix(item.macPrefix,item.macRegistry)]] : []),
+    ...(macVendorLabel(item) ? [["Производитель",macVendorLabel(item)]] : []),
     ...(item.probe && !item.probe.busy ? [[(item.probe.automatic ? "Автопроверка" : "Проверка")+" · "+
       new Date(item.probe.checkedAt).toLocaleTimeString("ru-RU"),item.probe.detail]] : []),
     ...(item.observations ?? []).map(entry=>["Наблюдение",entry]),
@@ -986,12 +991,21 @@ function liveCableOff(item) {
 function currentLiveItem() {
   return [...liveBoard.devices,...liveBoard.cables].find(item=>item.id===selectedLive[liveSource]);
 }
+function formatMACPrefix(prefix,registry) {
+  const address=prefix?.match(/.{1,2}/g)?.join(":");
+  return address && (registry ? address+" · "+registry : address);
+}
+function macVendorLabel(identity) {
+  if (identity?.macKind==="local") return "Локальный MAC";
+  return identity?.vendor || (identity?.macPrefix ? "Нет в реестре" : null);
+}
 function lanProbeRows() {
   const currentMACs = new Map();
   const names = new Map();
   for (const neighbor of hardware.neighbors) {
     if (neighbor.mac && neighbor.reachability) {
-      const identity = {mac:neighbor.mac,vendor:neighbor.vendor,kind:neighbor.macKind,stale:neighbor.reachability==="stale"};
+      const identity = {mac:neighbor.mac,vendor:neighbor.vendor,macKind:neighbor.macKind,
+        macPrefix:neighbor.macPrefix,macRegistry:neighbor.macRegistry,stale:neighbor.reachability==="stale"};
       if (!currentMACs.has(neighbor.host)) currentMACs.set(neighbor.host,new Map());
       if (!lastMACByHost.has(neighbor.host)) lastMACByHost.set(neighbor.host,new Map());
       currentMACs.get(neighbor.host).set(neighbor.interface,identity);
@@ -1016,7 +1030,7 @@ function lanProbeRows() {
     const current=findIdentity(currentMACs.get(host));
     const identity=current || findIdentity(lastMACByHost.get(host));
     return {host,mac:identity?.mac,previousMAC:!!identity && (!current || current.stale),
-      vendor:identity?.vendor || (identity?.kind==="local" ? "Локальный MAC" : null),
+      prefix:formatMACPrefix(identity?.macPrefix,identity?.macRegistry),vendor:macVendorLabel(identity),
       name:names.get(host),outcome:probe.outcome,detail:probe.detail};
   });
 }
@@ -1028,10 +1042,10 @@ function renderLANProbes() {
   const signature=JSON.stringify(records);
   if (signature===body.dataset.records) return;
   body.dataset.records=signature;
-  body.replaceChildren(...records.map(({host,mac,previousMAC,vendor,name,outcome,detail})=>{
+  body.replaceChildren(...records.map(({host,mac,previousMAC,prefix,vendor,name,outcome,detail})=>{
     const row=document.createElement("tr");
     row.classList.toggle("failed",outcome==="noReply");
-    for (const text of [host,mac || "—",vendor || "—",name || "—",detail || "—"]) {
+    for (const text of [host,mac || "—",prefix || "—",vendor || "—",name || "—",detail || "—"]) {
       row.insertCell().textContent=text;
     }
     if (previousMAC) {

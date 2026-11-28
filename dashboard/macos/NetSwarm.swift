@@ -341,9 +341,13 @@ enum MACRegistry {
         let mac = hex.joined(separator: ":").lowercased()
         if bytes[0] & 2 != 0 { return ["mac": mac, "macKind": "local"] }
         let digits = hex.joined()
-        let vendor = [9, 7, 6].lazy.compactMap { prefixes[String(digits.prefix($0))] }.first
-        if let vendor { return ["mac": mac, "vendor": vendor] }
-        return ["mac": mac]
+        for (length, registry) in [(9, "MA-S"), (7, "MA-M"), (6, "MA-L")] {
+            let prefix = String(digits.prefix(length))
+            if let vendor = prefixes[prefix] {
+                return ["mac": mac, "vendor": vendor, "macPrefix": prefix, "macRegistry": registry]
+            }
+        }
+        return ["mac": mac, "macPrefix": String(digits.prefix(6))]
     }
 }
 
