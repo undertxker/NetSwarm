@@ -1,0 +1,50 @@
+name: nsagents
+mgmt:
+  network: nsagents-mgmt
+  ipv4-subnet: 172.31.174.0/24
+topology:
+  defaults:
+    kind: linux
+    image: python:3.12-alpine
+  nodes:
+    pc-a:
+      cmd: python -B /app/endpoint.py serve pc-a
+      binds:
+        - ./endpoint.py:/app/endpoint.py:ro
+        - ../../agents.py:/app/agents.py:ro
+        - ../../probe.py:/app/probe.py:ro
+      exec:
+        - ip addr add 10.88.1.2/24 dev eth1
+        - ip route replace 10.88.2.0/24 via 10.88.1.1 dev eth1
+    pc-b:
+      cmd: python -B /app/endpoint.py serve pc-b
+      binds:
+        - ./endpoint.py:/app/endpoint.py:ro
+        - ../../agents.py:/app/agents.py:ro
+        - ../../probe.py:/app/probe.py:ro
+      exec:
+        - ip addr add 10.88.2.2/24 dev eth1
+        - ip route replace 10.88.1.0/24 via 10.88.2.1 dev eth1
+    r-a:
+      cmd: sleep infinity
+      sysctls:
+        net.ipv4.ip_forward: "1"
+      exec:
+        - ip addr add 10.88.1.1/24 dev eth1
+        - ip addr add 10.88.12.1/24 dev eth2
+        - ip route replace 10.88.2.0/24 via 10.88.12.2 dev eth2
+    r-b:
+      cmd: sleep infinity
+      sysctls:
+        net.ipv4.ip_forward: "1"
+      exec:
+        - ip addr add 10.88.2.1/24 dev eth1
+        - ip addr add 10.88.12.2/24 dev eth2
+        - ip route replace 10.88.1.0/24 via 10.88.12.1 dev eth2
+    br-nsagents:
+      kind: bridge
+  links:
+    - endpoints: ["pc-a:eth1", "r-a:eth1"]
+    - endpoints: ["r-a:eth2", "br-nsagents:nsag-a"]
+    - endpoints: ["br-nsagents:nsag-b", "r-b:eth2"]
+    - endpoints: ["r-b:eth1", "pc-b:eth1"]

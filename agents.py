@@ -203,9 +203,10 @@ def model_measurements(telemetry):
 
 
 class LocalModel:
-    def __init__(self, port, model):
+    def __init__(self, port, model, host="127.0.0.1"):
         self.port = port
         self.model = model
+        self.host = host
 
     def decide(self, role, telemetry, previous):
         evidence = ["http", "routes"] if telemetry["routes"] else ["http"]
@@ -216,12 +217,17 @@ class LocalModel:
         if previous:
             content = "Previous agent outputs: " + json.dumps(previous) + "\n"
         content += "Measurements for this run:\n" + model_measurements(telemetry)
+        reply = self.complete(instructions, content, schema)
+        validate_shape(reply, role, evidence)
+        return reply
+
+    def complete(self, instructions, content, schema):
         payload = {
             "model": self.model, "temperature": 0, "max_tokens": 256,
             "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": content}],
             "response_format": {"type": "json_schema", "schema": schema},
         }
-        server = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        server = http.client.HTTPConnection(self.host, self.port, timeout=60)
         try:
             server.request("POST", "/v1/chat/completions", json.dumps(payload), {"Content-Type": "application/json"})
             response = server.getresponse()
@@ -230,12 +236,11 @@ class LocalModel:
             result = json.loads(response.read(1024 * 1024))
             reply = json.loads(result["choices"][0]["message"]["content"])
         except (OSError, http.client.HTTPException) as error:
-            raise ValueError(f"Не удалось ответить через llama-server на 127.0.0.1:{self.port}: {error}") from error
+            raise ValueError(f"Не удалось ответить через llama-server на {self.host}:{self.port}: {error}") from error
         except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
-            raise ValueError(f"Агент {role} вернул некорректный JSON") from error
+            raise ValueError("Локальная модель вернула некорректный JSON") from error
         finally:
             server.close()
-        validate_shape(reply, role, evidence)
         return reply
 
 
