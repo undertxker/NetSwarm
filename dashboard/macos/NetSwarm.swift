@@ -354,10 +354,14 @@ enum MACRegistry {
 final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     private var browsers: [NetServiceBrowser] = []
     private var found: [String: NetService] = [:]
+    private let nameQueue = DispatchQueue(label: "ru.netswarm.names", qos: .utility, attributes: .concurrent)
+    private var pendingNames = Set<String>()
+    private var nameCache: [String: (name: String?, expires: Date)] = [:]
 
     override init() {
         super.init()
-        for type in ["_ssh._tcp.", "_http._tcp.", "_https._tcp.", "_workstation._tcp.", "_smb._tcp."] {
+        for type in ["_ssh._tcp.", "_http._tcp.", "_https._tcp.", "_workstation._tcp.", "_smb._tcp.",
+                     "_device-info._tcp.", "_airplay._tcp.", "_rfb._tcp."] {
             let browser = NetServiceBrowser()
             browser.delegate = self
             browser.searchForServices(ofType: type, inDomain: "local.")
@@ -367,16 +371,62 @@ final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
 
     deinit {
         for browser in browsers { browser.stop() }
-        for service in found.values { service.stop() }
+        for service in found.values {
+            service.stopMonitoring()
+            service.stop()
+        }
     }
 
     var services: [[String: String]] {
         found.values.compactMap { service in
             guard let host = service.hostName else { return nil }
             let addresses = (service.addresses ?? []).compactMap(Self.numericAddress)
-            return ["host": host, "name": service.name, "type": service.type, "addresses": addresses.joined(separator: ","),
-                    "port": String(service.port), "source": "Bonjour"]
+            var record = ["host": host, "name": service.name, "type": service.type, "addresses": addresses.joined(separator: ","),
+                          "port": String(service.port), "source": "Bonjour"]
+            if let txt = service.txtRecordData(), let data = NetService.dictionary(fromTXTRecord: txt)["model"],
+               let model = String(data: data, encoding: .utf8), !model.isEmpty,
+               model.utf8.count <= 100, model.rangeOfCharacter(from: .controlCharacters) == nil {
+                record["model"] = model
+            }
+            return record
         }
+    }
+
+    var names: [String: String] {
+        let now = Date()
+        return nameCache.compactMapValues { $0.expires > now ? $0.name : nil }
+    }
+
+    func resolveNames(for hosts: [String]) {
+        let now = Date()
+        let candidates = Set(hosts).sorted {
+            let left = nameCache[$0]?.expires ?? .distantPast
+            let right = nameCache[$1]?.expires ?? .distantPast
+            return left == right ? $0 < $1 : left < right
+        }
+        for host in candidates {
+            if pendingNames.count >= 4 { break }
+            guard IPv4Address(host) != nil, !pendingNames.contains(host), (nameCache[host]?.expires ?? .distantPast) <= now else { continue }
+            pendingNames.insert(host)
+            nameQueue.async { [weak self] in
+                let output = try? runCommand(URL(fileURLWithPath: "/usr/bin/dscacheutil"),
+                                             ["-q", "host", "-a", "ip_address", host], timeout: 2)
+                let name = output.flatMap { Self.parseReverseName(String(decoding: $0.stdout, as: UTF8.self), host: host) }
+                DispatchQueue.main.async { [weak self] in
+                    self?.pendingNames.remove(host)
+                    self?.nameCache[host] = (name, Date().addingTimeInterval(name == nil ? 60 : 120))
+                }
+            }
+        }
+    }
+
+    static func parseReverseName(_ output: String, host: String) -> String? {
+        guard let field = output.split(separator: "\n").first(where: { $0.hasPrefix("name:") }) else { return nil }
+        let name = field.dropFirst("name:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !name.isEmpty, name != host, name.utf8.count <= 253,
+              name.rangeOfCharacter(from: .controlCharacters.union(.whitespacesAndNewlines)) == nil else { return nil }
+        return name
     }
 
     private static func numericAddress(_ address: Data) -> String? {
@@ -398,7 +448,14 @@ final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
         let key = service.name + "|" + service.type + "|" + service.domain
-        found.removeValue(forKey: key)?.stop()
+        if let resolved = found.removeValue(forKey: key) {
+            resolved.stopMonitoring()
+            resolved.stop()
+        }
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        if ["_device-info._tcp.", "_airplay._tcp."].contains(sender.type) { sender.startMonitoring() }
     }
 }
 
@@ -687,6 +744,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                     return
                 }
                 lanSearch = nil
+                let responsive = results.filter { $0["outcome"] as? String == "reply" }.compactMap { $0["host"] as? String }
+                neighborAddresses.formUnion(responsive)
+                discovery?.resolveNames(for: responsive)
                 reply(id, ["results": results, "checked": targets.count])
             }
         }
@@ -860,8 +920,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             }
             DispatchQueue.main.async { [self] in
                 guard epoch == networkEpoch else { return }
-                neighborAddresses.formUnion(snapshot.filter { $0["reachability"] != nil }.compactMap { $0["host"] })
-                reply(id, ["neighbors": snapshot])
+                let own = Set(local.compactMap { $0["host"] })
+                let observed = snapshot.filter { $0["reachability"] != nil }.compactMap { $0["host"] }.filter { !own.contains($0) }
+                neighborAddresses.formUnion(observed)
+                discovery?.resolveNames(for: observed)
+                reply(id, ["neighbors": snapshot, "dnsNames": discovery?.names ?? [:]])
             }
         }
     }
