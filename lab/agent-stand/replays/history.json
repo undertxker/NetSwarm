@@ -1,0 +1,536 @@
+{
+  "timestamp": "2026-11-28T02:44:11.923037+00:00",
+  "model": "Qwen2.5-3B-Instruct",
+  "start_reserve": 8,
+  "budget": 6,
+  "rules": {
+    "A": {
+      "priority": "pressure",
+      "bonus": 3
+    },
+    "B": {
+      "priority": "shield",
+      "bonus": 2
+    }
+  },
+  "feedback": true,
+  "rounds": [
+    {
+      "number": 1,
+      "escalation": 0,
+      "players": {
+        "A": {
+          "roles": {
+            "pressure": {
+              "requested": 5,
+              "granted": 5,
+              "effective": 8,
+              "feedback": []
+            },
+            "shield": {
+              "requested": 5,
+              "granted": 1,
+              "effective": 1,
+              "feedback": []
+            }
+          },
+          "incoming": 1,
+          "loss": 0,
+          "before": 8,
+          "after": 8,
+          "minimum_shield_to_survive": 0,
+          "alternatives": []
+        },
+        "B": {
+          "roles": {
+            "pressure": {
+              "requested": 5,
+              "granted": 1,
+              "effective": 1,
+              "feedback": []
+            },
+            "shield": {
+              "requested": 5,
+              "granted": 5,
+              "effective": 7,
+              "feedback": []
+            }
+          },
+          "incoming": 8,
+          "loss": 1,
+          "before": 8,
+          "after": 7,
+          "minimum_shield_to_survive": 1,
+          "alternatives": []
+        }
+      }
+    },
+    {
+      "number": 2,
+      "escalation": 0,
+      "players": {
+        "A": {
+          "roles": {
+            "pressure": {
+              "requested": 5,
+              "granted": 5,
+              "effective": 8,
+              "feedback": [
+                {
+                  "round": 1,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 1,
+                  "team_reserve_after": 8,
+                  "opponent_reserve_after": 7
+                }
+              ]
+            },
+            "shield": {
+              "requested": 5,
+              "granted": 1,
+              "effective": 1,
+              "feedback": [
+                {
+                  "round": 1,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 1,
+                  "team_reserve_after": 8,
+                  "opponent_reserve_after": 7
+                }
+              ]
+            }
+          },
+          "incoming": 1,
+          "loss": 0,
+          "before": 8,
+          "after": 8,
+          "minimum_shield_to_survive": 0,
+          "alternatives": []
+        },
+        "B": {
+          "roles": {
+            "pressure": {
+              "requested": 5,
+              "granted": 1,
+              "effective": 1,
+              "feedback": [
+                {
+                  "round": 1,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 8,
+                  "team_reserve_after": 7,
+                  "opponent_reserve_after": 8
+                }
+              ]
+            },
+            "shield": {
+              "requested": 5,
+              "granted": 5,
+              "effective": 7,
+              "feedback": [
+                {
+                  "round": 1,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 8,
+                  "team_reserve_after": 7,
+                  "opponent_reserve_after": 8
+                }
+              ]
+            }
+          },
+          "incoming": 8,
+          "loss": 1,
+          "before": 7,
+          "after": 6,
+          "minimum_shield_to_survive": 2,
+          "alternatives": []
+        }
+      }
+    },
+    {
+      "number": 3,
+      "escalation": 1,
+      "players": {
+        "A": {
+          "roles": {
+            "pressure": {
+              "requested": 5,
+              "granted": 5,
+              "effective": 9,
+              "feedback": [
+                {
+                  "round": 1,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 1,
+                  "team_reserve_after": 8,
+                  "opponent_reserve_after": 7
+                },
+                {
+                  "round": 2,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 1,
+                  "team_reserve_after": 8,
+                  "opponent_reserve_after": 6
+                }
+              ]
+            },
+            "shield": {
+              "requested": 5,
+              "granted": 1,
+              "effective": 1,
+              "feedback": [
+                {
+                  "round": 1,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 1,
+                  "team_reserve_after": 8,
+                  "opponent_reserve_after": 7
+                },
+                {
+                  "round": 2,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 1,
+                  "team_reserve_after": 8,
+                  "opponent_reserve_after": 6
+                }
+              ]
+            }
+          },
+          "incoming": 2,
+          "loss": 1,
+          "before": 8,
+          "after": 7,
+          "minimum_shield_to_survive": 0,
+          "alternatives": []
+        },
+        "B": {
+          "roles": {
+            "pressure": {
+              "requested": 5,
+              "granted": 1,
+              "effective": 2,
+              "feedback": [
+                {
+                  "round": 1,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 8,
+                  "team_reserve_after": 7,
+                  "opponent_reserve_after": 8
+                },
+                {
+                  "round": 2,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 8,
+                  "team_reserve_after": 6,
+                  "opponent_reserve_after": 8
+                }
+              ]
+            },
+            "shield": {
+              "requested": 5,
+              "granted": 5,
+              "effective": 7,
+              "feedback": [
+                {
+                  "round": 1,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 8,
+                  "team_reserve_after": 7,
+                  "opponent_reserve_after": 8
+                },
+                {
+                  "round": 2,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 8,
+                  "team_reserve_after": 6,
+                  "opponent_reserve_after": 8
+                }
+              ]
+            }
+          },
+          "incoming": 9,
+          "loss": 2,
+          "before": 6,
+          "after": 4,
+          "minimum_shield_to_survive": 4,
+          "alternatives": []
+        }
+      }
+    },
+    {
+      "number": 4,
+      "escalation": 2,
+      "players": {
+        "A": {
+          "roles": {
+            "pressure": {
+              "requested": 5,
+              "granted": 5,
+              "effective": 10,
+              "feedback": [
+                {
+                  "round": 2,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 1,
+                  "team_reserve_after": 8,
+                  "opponent_reserve_after": 6
+                },
+                {
+                  "round": 3,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 2,
+                  "team_reserve_after": 7,
+                  "opponent_reserve_after": 4
+                }
+              ]
+            },
+            "shield": {
+              "requested": 5,
+              "granted": 1,
+              "effective": 1,
+              "feedback": [
+                {
+                  "round": 2,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 1,
+                  "team_reserve_after": 8,
+                  "opponent_reserve_after": 6
+                },
+                {
+                  "round": 3,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 2,
+                  "team_reserve_after": 7,
+                  "opponent_reserve_after": 4
+                }
+              ]
+            }
+          },
+          "incoming": 3,
+          "loss": 2,
+          "before": 7,
+          "after": 5,
+          "minimum_shield_to_survive": 0,
+          "alternatives": []
+        },
+        "B": {
+          "roles": {
+            "pressure": {
+              "requested": 5,
+              "granted": 1,
+              "effective": 3,
+              "feedback": [
+                {
+                  "round": 2,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 8,
+                  "team_reserve_after": 6,
+                  "opponent_reserve_after": 8
+                },
+                {
+                  "round": 3,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 9,
+                  "team_reserve_after": 4,
+                  "opponent_reserve_after": 7
+                }
+              ]
+            },
+            "shield": {
+              "requested": 5,
+              "granted": 5,
+              "effective": 7,
+              "feedback": [
+                {
+                  "round": 2,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 8,
+                  "team_reserve_after": 6,
+                  "opponent_reserve_after": 8
+                },
+                {
+                  "round": 3,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 9,
+                  "team_reserve_after": 4,
+                  "opponent_reserve_after": 7
+                }
+              ]
+            }
+          },
+          "incoming": 10,
+          "loss": 3,
+          "before": 4,
+          "after": 1,
+          "minimum_shield_to_survive": 7,
+          "alternatives": []
+        }
+      }
+    },
+    {
+      "number": 5,
+      "escalation": 3,
+      "players": {
+        "A": {
+          "roles": {
+            "pressure": {
+              "requested": 5,
+              "granted": 5,
+              "effective": 11,
+              "feedback": [
+                {
+                  "round": 3,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 2,
+                  "team_reserve_after": 7,
+                  "opponent_reserve_after": 4
+                },
+                {
+                  "round": 4,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 3,
+                  "team_reserve_after": 5,
+                  "opponent_reserve_after": 1
+                }
+              ]
+            },
+            "shield": {
+              "requested": 5,
+              "granted": 1,
+              "effective": 1,
+              "feedback": [
+                {
+                  "round": 3,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 2,
+                  "team_reserve_after": 7,
+                  "opponent_reserve_after": 4
+                },
+                {
+                  "round": 4,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 3,
+                  "team_reserve_after": 5,
+                  "opponent_reserve_after": 1
+                }
+              ]
+            }
+          },
+          "incoming": 4,
+          "loss": 3,
+          "before": 5,
+          "after": 2,
+          "minimum_shield_to_survive": 0,
+          "alternatives": []
+        },
+        "B": {
+          "roles": {
+            "pressure": {
+              "requested": 5,
+              "granted": 1,
+              "effective": 4,
+              "feedback": [
+                {
+                  "round": 3,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 9,
+                  "team_reserve_after": 4,
+                  "opponent_reserve_after": 7
+                },
+                {
+                  "round": 4,
+                  "requested": 5,
+                  "granted": 1,
+                  "incoming": 10,
+                  "team_reserve_after": 1,
+                  "opponent_reserve_after": 5
+                }
+              ]
+            },
+            "shield": {
+              "requested": 5,
+              "granted": 5,
+              "effective": 7,
+              "feedback": [
+                {
+                  "round": 3,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 9,
+                  "team_reserve_after": 4,
+                  "opponent_reserve_after": 7
+                },
+                {
+                  "round": 4,
+                  "requested": 5,
+                  "granted": 5,
+                  "incoming": 10,
+                  "team_reserve_after": 1,
+                  "opponent_reserve_after": 5
+                }
+              ]
+            }
+          },
+          "incoming": 11,
+          "loss": 4,
+          "before": 1,
+          "after": 0,
+          "minimum_shield_to_survive": 11,
+          "alternatives": [
+            {
+              "requests": {
+                "pressure": 1,
+                "shield": 5
+              },
+              "shield": 7,
+              "after": 0
+            },
+            {
+              "requests": {
+                "pressure": 3,
+                "shield": 5
+              },
+              "shield": 7,
+              "after": 0
+            },
+            {
+              "requests": {
+                "pressure": 5,
+                "shield": 5
+              },
+              "shield": 7,
+              "after": 0
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "winner": "A",
+  "outcome": "elimination"
+}

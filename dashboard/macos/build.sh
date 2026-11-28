@@ -20,6 +20,9 @@ mkdir -p "$contents/Resources/agent-example"
 cp "$example/probes.jsonl" "$example/route-before.txt" "$example/route-backup.txt" "$example/route-after.txt" \
   "$contents/Resources/agent-example/"
 cp "$dashboard/macos/mac-vendors.json" "$contents/Resources/"
+duel="$project/lab/agent-stand"
+mkdir -p "$contents/Resources/duel"
+cp "$duel/duel.html" "$duel/replays/history.json" "$duel/replays/control.json" "$contents/Resources/duel/"
 cp "$dashboard/macos/Info.plist" "$contents/Info.plist"
 if [[ "${NETSWARM_PORTABLE:-0}" == "1" ]]; then
   /usr/libexec/PlistBuddy -c 'Delete :NetSwarmWorkspace' "$contents/Info.plist"

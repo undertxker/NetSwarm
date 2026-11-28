@@ -581,7 +581,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(action.request.url == dashboard && action.targetFrame?.isMainFrame == true ? .allow : .cancel)
+        let dashboardPage = action.request.url == dashboard && action.targetFrame?.isMainFrame == true
+        let inlineDocument = action.request.url?.absoluteString == "about:srcdoc" && action.targetFrame?.isMainFrame == false
+        decisionHandler(dashboardPage || inlineDocument ? .allow : .cancel)
     }
 
     private func addMenu() {
@@ -639,6 +641,16 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["devices": try encodedDevices(devices)])
         case "agentSetup":
             reply(id, agentSetup())
+        case "duelReplay":
+            let match = field("match", in: data)
+            guard ["history", "control"].contains(match),
+                  let template = Bundle.main.url(forResource: "duel", withExtension: "html", subdirectory: "duel"),
+                  let replay = Bundle.main.url(forResource: match, withExtension: "json", subdirectory: "duel") else {
+                throw OperationError("Запись поединка отсутствует в NetSwarm.app.")
+            }
+            let html = try String(contentsOf: template, encoding: .utf8)
+            let payload = try String(contentsOf: replay, encoding: .utf8).replacingOccurrences(of: "<", with: "\\u003c")
+            reply(id, ["html": html.replacingOccurrences(of: "__DUEL_REPORT__", with: payload)])
         case "agentPick", "agentExample", "agentRun", "agentSave":
             guard !agentBusy else { throw OperationError("Анализ уже выполняется.") }
             switch action {

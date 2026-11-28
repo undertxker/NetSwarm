@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
   <title>NetSwarm · поединок агентов</title>
   <style>
     :root {
@@ -44,8 +45,10 @@
     .health { display: block; width: 100%; margin: .35rem 0 .6rem; accent-color: var(--navy); }
     .role, .team-result { padding-top: .7rem; margin-top: .65rem; border-top: 1px solid var(--line); }
     .line { margin-top: .25rem; }
-    #summary { margin-top: 1rem; min-height: 1.5rem; }
+    #summary { margin-top: .4rem; min-height: 1.5rem; }
     .numbers { font-variant-numeric: tabular-nums; }
+    .embedded main {max-width:none;padding:10px 0 6px}
+    .embedded header h1 {display:none}
     @media (max-width: 40rem) { .grid { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -67,14 +70,16 @@
     <button type="button" data-phase="2">Последствия</button>
   </nav>
   <p id="rule" class="muted"></p>
-  <div id="teams" class="grid"></div>
   <p id="summary" aria-live="polite"></p>
+  <div id="teams" class="grid"></div>
 </main>
 <script type="application/json" id="payload">__DUEL_REPORT__</script>
 <script>
   const byId = id => document.getElementById(id);
   const report = JSON.parse(byId('payload').textContent);
-  const phases = ['Обе команды видят запас каждого ПК. Каждая роль получает свой журнал прошлых ходов.',
+  const feedbackNote = report.feedback ? 'Роли видят результаты двух последних ходов, когда те доступны.'
+    : 'В контрольной партии история ходов выключена.';
+  const phases = [`Обе команды видят запас каждого ПК. ${feedbackNote}`,
     'Четыре заявки раскрыты одновременно. Первой получает очки приоритетная роль на каждом ПК.',
     'Давление сверх щита вычитается из запаса. При нуле ПК выбывает из игры.'];
   const roleNames = {pressure: 'Нажим', shield: 'Защита'};
@@ -186,6 +191,11 @@
       if (frame === finalFrame) pause();
     }, 2500);
   });
+  if (window.parent !== window) {
+    document.documentElement.classList.add('embedded');
+    const main = document.querySelector('main');
+    new ResizeObserver(() => window.parent.postMessage({duelHeight: Math.ceil(main.getBoundingClientRect().height)}, '*')).observe(main);
+  }
   render();
 </script>
 </body>

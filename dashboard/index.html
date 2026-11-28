@@ -161,6 +161,10 @@ h3 {font-size:15px}
 .probe-table td small {display:block;color:var(--mute)}
 .probe-table tr.failed {background:var(--down-fill)}
 .agent-toolbar {display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px}
+.agent-switch {width:fit-content;margin:16px 0}
+.duel-picker {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.duel-picker select {background:var(--cream);color:var(--ink);color-scheme:light;border:1px solid var(--edge);border-radius:5px;padding:6px 8px;font:inherit}
+.duel-frame {display:block;width:100%;height:490px;border:0}
 .agent-input {flex:1;min-width:220px;display:grid;gap:6px}
 .agent-input strong {overflow-wrap:anywhere}
 .agent-actions {display:flex;gap:8px;flex-wrap:wrap}
@@ -385,8 +389,13 @@ h3 {font-size:15px}
 </main>
 <main id="agents-page" hidden>
   <div class="live-heading">
-    <div><h1>ИИ-агенты</h1><p class="sub">Анализ журналов HTTP-проб и снимков маршрута на Mac.</p></div>
+    <h1>ИИ-агенты</h1>
   </div>
+  <div class="mode agent-switch" role="group" aria-label="Раздел ИИ-агентов">
+    <button type="button" data-agent-view="analysis" aria-pressed="true" aria-controls="agent-analysis">Анализ журналов</button>
+    <button type="button" data-agent-view="duel" aria-pressed="false" aria-controls="agent-duel">Поединок</button>
+  </div>
+  <div id="agent-analysis">
   <section class="surface agent-toolbar" aria-label="Настройки анализа">
     <div class="agent-input">
       <span class="meta">Журнал</span>
@@ -413,6 +422,17 @@ h3 {font-size:15px}
     </div>
     <ul class="agent-issues failed" id="agent-issues" hidden></ul>
     <div class="agent-grid" id="agent-evidence"></div>
+  </section>
+  </div>
+  <section id="agent-duel" aria-label="Поединок" hidden>
+    <label class="duel-picker">Запись партии
+      <select id="duel-match">
+        <option value="history">С журналом ходов</option>
+        <option value="control">Контрольная без журнала</option>
+      </select>
+    </label>
+    <p id="duel-status" class="agent-status meta" role="status" hidden></p>
+    <iframe id="duel-frame" class="duel-frame" title="Повтор поединка агентов" sandbox="allow-scripts" hidden></iframe>
   </section>
 </main>
 </div>
@@ -1911,6 +1931,43 @@ byId("agent-save").addEventListener("click",async()=>{
   if (result.error) agentStatus(result.error,true);
   else if (result.saved) agentStatus("Сохранён файл "+result.saved);
 });
+let duelRequest=0;
+let duelLoaded="";
+const duelFrame=byId("duel-frame");
+async function loadDuelMatch() {
+  const match=byId("duel-match").value;
+  const status=byId("duel-status");
+  if (duelLoaded===match && !duelFrame.hidden) return;
+  const request=++duelRequest;
+  duelFrame.hidden=true;
+  status.hidden=false;
+  status.textContent="Загружаю запись партии…";
+  const result=await nativeRequest("duelReplay",{match});
+  if (request!==duelRequest) return;
+  if (result.error) { status.textContent=result.error; return; }
+  duelFrame.srcdoc=result.html;
+  duelFrame.hidden=false;
+  duelLoaded=match;
+  status.hidden=true;
+}
+window.addEventListener("message",event=>{
+  const height=event.data?.duelHeight;
+  if (event.source===duelFrame.contentWindow && Number.isInteger(height) && height>=100 && height<=4000) {
+    duelFrame.style.height=height+"px";
+  }
+});
+byId("duel-match").addEventListener("change",loadDuelMatch);
+for (const button of document.querySelectorAll("[data-agent-view]")) {
+  button.addEventListener("click",()=>{
+    const duel=button.dataset.agentView==="duel";
+    byId("agent-analysis").hidden=duel;
+    byId("agent-duel").hidden=!duel;
+    for (const other of document.querySelectorAll("[data-agent-view]")) {
+      other.setAttribute("aria-pressed",String(other===button));
+    }
+    if (duel) loadDuelMatch();
+  });
+}
 for (const button of document.querySelectorAll("[data-mode]")) {
   if (button.dataset.mode==="agents") button.hidden=!mac;
   if (button.dataset.mode==="live" && !mac && !localServer) {
