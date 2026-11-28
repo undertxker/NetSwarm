@@ -98,7 +98,7 @@ final class LANSearch {
                     ["-n", "-b", target.interface, "-c", "1", "-t", "1", target.host], timeout: 2.5),
                     result.status == 0 || (result.status == 2 && known.contains(target.host)) else { continue }
                 let outcome = result.status == 0 ? "reply" : "noReply"
-                let record: [String: Any] = ["host": target.host, "outcome": outcome,
+                let record: [String: Any] = ["host": target.host, "interface": target.interface, "outcome": outcome,
                     "detail": result.status == 0 ? "Получен ответ" : "Нет ответа на ping",
                     "at": Date().timeIntervalSince1970 * 1000]
                 lock.lock()
@@ -322,6 +322,28 @@ enum LLDP {
         return ["nodes": nodes.keys.sorted().compactMap { nodes[$0] },
                 "links": cables.keys.sorted().compactMap { cables[$0] },
                 "forwarding": reports.flatMap(\.forwarding), "sources": sources]
+    }
+}
+
+enum MACRegistry {
+    static let assignments: [String: String] = {
+        guard let file = Bundle.main.url(forResource: "mac-vendors", withExtension: "json"),
+              let data = try? Data(contentsOf: file) else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }()
+
+    static func identify(_ address: String, using prefixes: [String: String]) -> [String: String]? {
+        let octets = address.split(separator: ":", omittingEmptySubsequences: false)
+        guard octets.count == 6, octets.allSatisfy({ (1...2).contains($0.count) }) else { return nil }
+        let bytes = octets.compactMap { UInt8($0, radix: 16) }
+        guard bytes.count == 6, bytes[0] & 1 == 0, bytes.contains(where: { $0 != 0 }) else { return nil }
+        let hex = bytes.map { String(format: "%02X", Int($0)) }
+        let mac = hex.joined(separator: ":").lowercased()
+        if bytes[0] & 2 != 0 { return ["mac": mac, "macKind": "local"] }
+        let digits = hex.joined()
+        let vendor = [9, 7, 6].lazy.compactMap { prefixes[String(digits.prefix($0))] }.first
+        if let vendor { return ["mac": mac, "vendor": vendor] }
+        return ["mac": mac]
     }
 }
 
@@ -826,7 +848,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             for gateway in gateways {
                 if let key = neighborKey(gateway), seen.insert(key).inserted { neighbors.append(gateway) }
             }
-            let snapshot = neighbors
+            let snapshot = neighbors.map { entry in
+                var row = entry
+                guard let address = row.removeValue(forKey: "mac"),
+                      let identity = MACRegistry.identify(address, using: MACRegistry.assignments) else { return row }
+                return row.merging(identity) { _, normalized in normalized }
+            }
             DispatchQueue.main.async { [self] in
                 guard epoch == networkEpoch else { return }
                 neighborAddresses.formUnion(snapshot.filter { $0["reachability"] != nil }.compactMap { $0["host"] })

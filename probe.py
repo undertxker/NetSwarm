@@ -91,27 +91,30 @@ def monitor(address, port, interval, timeout, count):
 
 
 def summarize(path):
+    with path.open(encoding="utf-8") as events:
+        return summarize_samples(json.loads(line) for line in events)
+
+
+def summarize_samples(samples):
     total = 0
     successes = 0
     open_incident = None
     intervals = []
-    with path.open(encoding="utf-8") as events:
-        for line in events:
-            sample = json.loads(line)
-            total += 1
-            if sample["ok"]:
-                successes += 1
-                if open_incident is not None:
-                    intervals.append({
-                        "first_failed_sample": open_incident["sample"],
-                        "first_restored_sample": sample["sample"],
-                        "observed_gap_ms": round(
-                            (sample["monotonic_s"] - open_incident["monotonic_s"]) * 1000, 3
-                        ),
-                    })
-                    open_incident = None
-            elif open_incident is None:
-                open_incident = sample
+    for sample in samples:
+        total += 1
+        if sample["ok"]:
+            successes += 1
+            if open_incident is not None:
+                intervals.append({
+                    "first_failed_sample": open_incident["sample"],
+                    "first_restored_sample": sample["sample"],
+                    "observed_gap_ms": round(
+                        (sample["monotonic_s"] - open_incident["monotonic_s"]) * 1000, 3
+                    ),
+                })
+                open_incident = None
+        elif open_incident is None:
+            open_incident = sample
     return {
         "samples": total,
         "successful": successes,

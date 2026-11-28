@@ -135,6 +135,12 @@ h3 {font-size:15px}
 .live-form {padding:12px 14px}
 .live-form summary {cursor:pointer}
 .lldp-form {margin:12px 0 0;grid-template-columns:repeat(auto-fit,minmax(143px,1fr))}
+.probe-table-wrap {overflow:auto;max-height:325px;padding:0 12px;margin-bottom:16px}
+.probe-table {width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+.probe-table th,.probe-table td {padding:8px 10px;border-bottom:1px solid var(--edge);vertical-align:top}
+.probe-table th {color:var(--mute);white-space:nowrap;font-weight:500}
+.probe-table td:first-child,.probe-table td:nth-child(2) {white-space:nowrap}
+.probe-table td small {display:block;color:var(--mute)}
 .lldp-sources {margin:8px 0 0;padding:0;list-style:none}
 .lldp-sources li {display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--edge);padding:7px 0}
 .editor-empty {position:absolute;inset:42% 10% auto;text-align:center;color:var(--mute);pointer-events:none}
@@ -249,6 +255,14 @@ h3 {font-size:15px}
     <ol id="live-events" aria-label="События стенда"></ol>
   </section>
   <section id="device-page" hidden>
+  <h2 class="section-heading">Результаты ping</h2>
+  <p class="sub" id="lan-probes-empty">Ожидание проверок найденных устройств.</p>
+  <div class="surface probe-table-wrap" id="lan-probes" hidden>
+    <table class="probe-table" aria-label="Результаты ping в локальной сети">
+      <thead><tr><th scope="col">IP</th><th scope="col">MAC</th><th scope="col">Производитель</th><th scope="col">Имя в сети</th><th scope="col">Последняя проверка</th></tr></thead>
+      <tbody id="lan-probe-rows"></tbody>
+    </table>
+  </div>
   <h2 class="section-heading">Физические кабели</h2>
   <p class="sub">LLDP показывает пары портов. Запись MAC указывает, за каким портом коммутатор видел устройство.</p>
   <details class="surface live-form" id="lldp-settings">
@@ -548,6 +562,7 @@ let hardwareCheckedAt = null;
 const neighborProbes = new Map();
 const automaticProbes = new Map();
 const knownPingPeers = new Map();
+const lastMACByHost = new Map();
 let hideStale = false;
 const equipmentOnly = byId("equipment-only");
 let liveRequest = null;
@@ -606,12 +621,17 @@ function lanBoard() {
     if (!peer && resolved.size===1) peer=resolved.values().next().value;
     if (!peer) {
       const local = info.role==="local", gateway = info.role==="gateway";
-      peer={id,name:info.name || info.host,caption:local || gateway ? info.host : info.interface || info.source,
+      peer={id,name:info.name || info.vendor || info.host,caption:local || gateway ? info.host : info.interface || info.source,
         detail:local ? "Интерфейсы этого Mac" : gateway ? "Шлюз локальной сети" : "Обнаружен в локальной сети",
         host:info.host,state:local || gateway ? true : null,observations:[],connection:info,local,gateway};
       neighbors.set(id,peer);
     }
-    if (macAddress) chassis.set(macAddress,peer);
+    if (macAddress) {
+      chassis.set(macAddress,peer);
+      peer.mac ??= macAddress;
+      peer.vendor ??= info.vendor;
+      peer.macKind ??= info.macKind;
+    }
     addresses.set(info.host,peer);
     if (!peer.host) peer.host=info.host;
     if (info.name && peer.state==null) peer.name=info.name;
@@ -780,6 +800,7 @@ function renderLive() {
     ? "Контейнеры и пары портов, которые видит Linux. Выбери узел или кабель для подробностей."
     : "Устройства локальной сети, IP-маршрут через шлюз и сведения о физических кабелях.";
   byId("device-page").hidden = isLima;
+  if (!isLima) renderLANProbes();
   byId("live-diagnostics").hidden = !isLima;
   byId("live-route-key").hidden = !isLima;
   byId("live-down-key").hidden = !isLima;
@@ -943,6 +964,7 @@ function liveDetails(item,cable,isLima) {
   });
   return [...(item.host ? [[item.equipment && item.managementHost ? "IPv4 управления" : "Адрес",item.host]] : []),
     ...(item.role ? [["Роль по LLDP",item.role]] : []),...(item.mac ? [["MAC",item.mac]] : []),
+    ...(item.mac && (item.vendor || item.macKind) ? [["Производитель",item.vendor || "Локальный MAC"]] : []),
     ...(item.probe && !item.probe.busy ? [[(item.probe.automatic ? "Автопроверка" : "Проверка")+" · "+
       new Date(item.probe.checkedAt).toLocaleTimeString("ru-RU"),item.probe.detail]] : []),
     ...(item.observations ?? []).map(entry=>["Наблюдение",entry]),
@@ -963,6 +985,62 @@ function liveCableOff(item) {
 }
 function currentLiveItem() {
   return [...liveBoard.devices,...liveBoard.cables].find(item=>item.id===selectedLive[liveSource]);
+}
+function lanProbeRows() {
+  const currentMACs = new Map();
+  const names = new Map();
+  for (const neighbor of hardware.neighbors) {
+    if (neighbor.mac && neighbor.reachability) {
+      const identity = {mac:neighbor.mac,vendor:neighbor.vendor,kind:neighbor.macKind,stale:neighbor.reachability==="stale"};
+      if (!currentMACs.has(neighbor.host)) currentMACs.set(neighbor.host,new Map());
+      if (!lastMACByHost.has(neighbor.host)) lastMACByHost.set(neighbor.host,new Map());
+      currentMACs.get(neighbor.host).set(neighbor.interface,identity);
+      lastMACByHost.get(neighbor.host).set(neighbor.interface,identity);
+    }
+    if (neighbor.source==="Bonjour" && neighbor.name) {
+      for (const host of neighbor.addresses?.split(",") ?? []) if (host) names.set(host,neighbor.name);
+    }
+  }
+  for (const node of hardware.nodes) {
+    const host=node.host || node.managementIP;
+    if (host && node.name) names.set(host,node.name);
+  }
+  const checks = new Map(automaticProbes);
+  for (const probe of neighborProbes.values()) {
+    if (!probe.host || !probe.checkedAt || probe.busy || probe.checkedAt < (checks.get(probe.host)?.checkedAt ?? 0)) continue;
+    checks.set(probe.host,probe);
+  }
+  return [...checks.entries()].sort(([a],[b])=>a.localeCompare(b,undefined,{numeric:true})).map(([host,probe])=>{
+    const findIdentity = macs => probe.interface ? macs?.get(probe.interface)
+      : macs?.size===1 ? macs.values().next().value : undefined;
+    const current=findIdentity(currentMACs.get(host));
+    const identity=current || findIdentity(lastMACByHost.get(host));
+    return {host,mac:identity?.mac,previousMAC:!!identity && (!current || current.stale),
+      vendor:identity?.vendor || (identity?.kind==="local" ? "Локальный MAC" : null),
+      name:names.get(host),outcome:probe.outcome,detail:probe.detail};
+  });
+}
+function renderLANProbes() {
+  const records=lanProbeRows();
+  const body=byId("lan-probe-rows");
+  byId("lan-probes").hidden=!records.length;
+  byId("lan-probes-empty").hidden=!!records.length;
+  const signature=JSON.stringify(records);
+  if (signature===body.dataset.records) return;
+  body.dataset.records=signature;
+  body.replaceChildren(...records.map(({host,mac,previousMAC,vendor,name,outcome,detail})=>{
+    const row=document.createElement("tr");
+    row.classList.toggle("failed",outcome==="noReply");
+    for (const text of [host,mac || "—",vendor || "—",name || "—",detail || "—"]) {
+      row.insertCell().textContent=text;
+    }
+    if (previousMAC) {
+      const note=document.createElement("small");
+      note.textContent="Ранее наблюдался";
+      row.cells[1].append(note);
+    }
+    return row;
+  }));
 }
 livePicker.addEventListener("change",()=>{selectedLive[liveSource]=livePicker.value;renderLive();});
 byId("hide-stale").addEventListener("change",event=>{
@@ -1274,6 +1352,7 @@ window.netSwarmNetworkChanged=()=>{
   neighborProbes.clear();
   automaticProbes.clear();
   knownPingPeers.clear();
+  lastMACByHost.clear();
   deviceResults.clear();
   updateLANSearch();
   if (discoveryActive) {

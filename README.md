@@ -35,6 +35,34 @@ python3 netswarm.py --trace events.jsonl
 
 Готовый комплект для первого прогона описан в [ЗАПУСК.md](ЗАПУСК.md). Топология Containerlab и конфигурации FRRouting находятся в `lab/`. Команды развёртывания и проверки — в `lab.sh`. Реальные HTTP-пробы выполняет `probe.py`.
 
+## ИИ-агенты
+
+[`agents.py`](agents.py) разбирает каталог прогона Lima или один журнал HTTP-проб `probes.jsonl` с физического стенда. Наблюдатель оценивает доступность сервиса, диагност сопоставляет пробы со снимками маршрута и предлагает следующую проверку, проверяющий сверяет выводы с измерениями. Программа дополнительно проверяет ответы по журналу. Агенты работают с сохранёнными данными и формируют отчёт JSON.
+
+Из каталога `NetSwarm` можно запустить режим правил без модели:
+
+```sh
+python3 agents.py results/demo.6YKAiAos --mode rules
+```
+
+Для режимов с ИИ запусти `llama-server` с локальной GGUF-моделью. В текущем рабочем каталоге Mac файлы находятся в `../../work/agents-runtime` относительно проекта. Команда для этой установки:
+
+```sh
+runtime_dir="../../work/agents-runtime"
+"$runtime_dir/llama/llama-b12815/llama-server" \
+  --model "$runtime_dir/qwen2.5-3b-instruct-q4_k_m.gguf" \
+  --alias netswarm-local --host 127.0.0.1 --port 11435 --ctx-size 4096 --parallel 1 --n-gpu-layers 0 --no-webui
+```
+
+В другом терминале запусти один или оба режима на одном журнале:
+
+```sh
+python3 agents.py results/demo.6YKAiAos --mode single
+python3 agents.py results/demo.6YKAiAos --mode team > report-team.json
+```
+
+`analysis_ms` измеряет время анализа сохранённого прогона. Время наблюдаемого перебоя хранится в `telemetry.http.observed_interruptions`. Статус `review` означает, что вывод требует проверки. Ответы ролей и причины этого статуса записываются в отчёт.
+
 ## Выпуски
 
 История изменений и порядок публикации описаны в [CHANGELOG.md](CHANGELOG.md) и [ВЫПУСК.md](ВЫПУСК.md).
