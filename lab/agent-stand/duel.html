@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NetSwarm · поединок агентов</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#f4f6f1, #141a17);
+      --panel: light-dark(#fff, #1b241f);
+      --line: light-dark(#d2dbd3, #3a4a40);
+      --ink: light-dark(#14251c, #edf3ed);
+      --sub: light-dark(#51645a, #abbdb0);
+      --accent: light-dark(#216748, #9fddbb);
+      --alert: light-dark(#992e24, #ffb4a5);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
+    main { max-width: 64rem; margin: auto; padding: clamp(1rem, 5vw, 3.25rem); }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(1.75rem, 5vw, 2.55rem); line-height: 1.1; letter-spacing: -.035em; }
+    h2 { font-size: 1.2rem; }
+    h3 { font-size: 1rem; }
+    button, select { min-height: 2.65rem; border: 1px solid var(--line); border-radius: .5rem;
+      padding: .35rem .7rem; background: var(--panel); color: inherit; font: inherit; }
+    button:not(:disabled) { cursor: pointer; }
+    button:disabled { opacity: .55; }
+    button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+    .muted { color: var(--sub); }
+    .failure { color: var(--alert); }
+    .ok { color: var(--accent); }
+    header p { margin-top: .45rem; }
+    .controls, .phases { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+    .controls { margin: 1.5rem 0 .9rem; }
+    .controls label { display: flex; align-items: center; gap: .4rem; }
+    .phases { margin: .65rem 0 .4rem; }
+    #rule { margin-top: .75rem; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; margin-top: 1rem; }
+    article { border: 1px solid var(--line); border-radius: .7rem; padding: 1rem; background: var(--panel); }
+    .team-head { display: flex; gap: .6rem; align-items: baseline; justify-content: space-between; }
+    .health { display: block; width: 100%; margin: .35rem 0 .6rem; accent-color: var(--accent); }
+    .role, .team-result { padding-top: .7rem; margin-top: .65rem; border-top: 1px solid var(--line); }
+    .line { margin-top: .25rem; }
+    #summary { margin-top: 1rem; min-height: 1.5rem; }
+    .numbers { font-variant-numeric: tabular-nums; }
+    @media (max-width: 40rem) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Поединок агентов NetSwarm</h1>
+    <p id="metadata" class="muted"></p>
+  </header>
+  <div class="controls" aria-label="Управление повтором">
+    <button id="play" type="button" aria-pressed="false">Воспроизвести</button>
+    <button id="prev" type="button">Назад</button>
+    <button id="next" type="button">Далее</button>
+    <label>Раунд <select id="round"></select></label>
+  </div>
+  <nav class="phases" aria-label="Этап раунда">
+    <button type="button" data-phase="0">Что знали</button>
+    <button type="button" data-phase="1">Ходы</button>
+    <button type="button" data-phase="2">Последствия</button>
+  </nav>
+  <p id="rule" class="muted"></p>
+  <div id="teams" class="grid"></div>
+  <p id="summary" aria-live="polite"></p>
+</main>
+<script type="application/json" id="payload">__DUEL_REPORT__</script>
+<script>
+  const byId = id => document.getElementById(id);
+  const report = JSON.parse(byId('payload').textContent);
+  const phases = ['Обе команды видят запас каждого ПК. Каждая роль получает свой журнал прошлых ходов.',
+    'Четыре заявки раскрыты одновременно. Первой получает очки приоритетная роль на каждом ПК.',
+    'Давление сверх щита вычитается из запаса. При нуле ПК выбывает из игры.'];
+  const roleNames = {pressure: 'Нажим', shield: 'Защита'};
+  function node(tag, value, style) {
+    const element = document.createElement(tag);
+    element.textContent = value;
+    if (style) element.className = style;
+    return element;
+  }
+  function roleCard(role, action, phase) {
+    const block = node('section', '', 'role');
+    block.append(node('h3', roleNames[role]));
+    if (phase === 0) {
+      block.append(node('p', `Получено результатов прошлых ходов: ${action.feedback.length}.`, 'line'));
+      for (const row of action.feedback) {
+        block.append(node('p', `Раунд ${row.round} · заявка ${row.requested}, получено ${row.granted} · входящее давление ${row.incoming} · запас свой ${row.team_reserve_after}, у соперника ${row.opponent_reserve_after}`, 'line muted'));
+      }
+    } else {
+      block.append(node('p', `Заявка ${action.requested} → выделено ${action.granted} → сила ${action.effective}`, 'line numbers'));
+      if (action.requested > action.granted) {
+        block.append(node('p', `Из общего бюджета не хватило ${action.requested - action.granted} очк.`, 'line failure'));
+      }
+      const earlier = action.feedback.at(-1);
+      if (earlier && earlier.requested !== action.requested) {
+        block.append(node('p', `В прошлом раунде роль запрашивала ${earlier.requested}.`, 'line muted'));
+      }
+    }
+    return block;
+  }
+  function resultCard(data, peer) {
+    const block = node('section', '', 'team-result');
+    const shield = data.roles.shield.effective;
+    const prevented = Math.min(data.incoming, shield);
+    block.append(node('h3', `Исход хода · потеря ${data.before - data.after} очк.`));
+    block.append(node('p', `Давление ПК ${peer} ${data.incoming} − щит поглотил ${prevented} = прошло ${data.loss}. Запас ${data.before} → ${data.after}.`, 'line numbers'));
+    if (data.after > 0) return block;
+    block.append(node('p', `До хода было ${data.before} очк. Чтобы выжить, нужен щит не ниже ${data.minimum_shield_to_survive}, а сработал щит ${shield}.`, 'line failure'));
+    const ownPressure = data.roles.pressure.requested;
+    const bestShield = data.alternatives.find(move => move.requests.pressure === ownPressure);
+    const jointChange = data.alternatives.find(move => move.after > 0);
+    if (bestShield?.after > 0) {
+      block.append(node('p', `При том же ходе соперника заявка 5 на защиту сохранила бы ${bestShield.after} очк.`, 'line'));
+    } else if (jointChange) {
+      block.append(node('p', `При том же ходе соперника заявка ${jointChange.requests.pressure} на нажим и 5 на защиту сохранила бы ${jointChange.after} очк.`, 'line'));
+    } else {
+      block.append(node('p', 'При этом ходе соперника ни один вариант распределения очков уже не сохранял запас.', 'line'));
+    }
+    return block;
+  }
+  function teamCard(team, peer, data, phase) {
+    const card = node('article', '');
+    const head = node('div', '', 'team-head');
+    const points = phase === 2 ? data.after : data.before;
+    const tone = points ? 'ok numbers' : 'failure numbers';
+    head.append(node('h2', `ПК ${team}`), node('strong', points ? `${points}/${report.start_reserve}` : 'Вышел из игры', tone));
+    const bar = node('progress', '', 'health');
+    bar.max = report.start_reserve;
+    bar.value = points;
+    bar.setAttribute('aria-label', `Запас ПК ${team}`);
+    const rule = report.rules[team];
+    card.append(head, bar, node('p', `Бюджет ${report.budget} очков · приоритет «${roleNames[rule.priority]}» · при выдаче 5 очков этой роли бонус +${rule.bonus}`, 'muted'));
+    for (const [role, action] of Object.entries(data.roles)) card.append(roleCard(role, action, phase));
+    if (phase === 2) card.append(resultCard(data, peer));
+    return card;
+  }
+
+  const selector = byId('round');
+  report.rounds.forEach(round => selector.add(new Option(round.number, round.number - 1)));
+  byId('metadata').textContent = `Учебная симуляция · 4 роли · ${report.model} · ${report.feedback ? 'журнал ходов включён' : 'журнал ходов выключен'}`;
+  const phaseButtons = [...document.querySelectorAll('[data-phase]')];
+  const finalFrame = report.rounds.length * phases.length - 1;
+  let frame = 0;
+  let timer;
+  function render() {
+    const roundIndex = Math.floor(frame / phases.length);
+    const phase = frame % phases.length;
+    const round = report.rounds[roundIndex];
+    selector.value = roundIndex;
+    phaseButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(index === phase)));
+    byId('rule').textContent = phases[phase] + (round.escalation ? ` Бонус раунда к давлению обоих ПК +${round.escalation}.` : '');
+    const teams = byId('teams');
+    teams.replaceChildren(teamCard('A', 'B', round.players.A, phase), teamCard('B', 'A', round.players.B, phase));
+    byId('prev').disabled = frame === 0;
+    byId('next').disabled = frame === finalFrame;
+    byId('summary').textContent = frame === finalFrame
+      ? (report.winner ? `Победитель ПК ${report.winner}${report.outcome === 'round_limit' ? ' по оставшемуся запасу' : ''}.` : 'Ничья.')
+      : `Раунд ${round.number} из ${report.rounds.length} · этап ${phase + 1} из ${phases.length}`;
+  }
+  function pause() {
+    clearInterval(timer);
+    timer = undefined;
+    byId('play').textContent = 'Воспроизвести';
+    byId('play').setAttribute('aria-pressed', 'false');
+  }
+  function jump(index) { pause(); frame = index; render(); }
+  byId('prev').addEventListener('click', () => jump(frame - 1));
+  byId('next').addEventListener('click', () => jump(frame + 1));
+  selector.addEventListener('change', () => jump(Number(selector.value) * phases.length));
+  phaseButtons.forEach((button, index) => button.addEventListener('click', () => jump(frame - frame % phases.length + index)));
+  byId('play').addEventListener('click', () => {
+    if (timer) { pause(); return; }
+    if (frame === finalFrame) { frame = 0; render(); }
+    byId('play').textContent = 'Пауза';
+    byId('play').setAttribute('aria-pressed', 'true');
+    timer = setInterval(() => {
+      frame += 1;
+      render();
+      if (frame === finalFrame) pause();
+    }, 2500);
+  });
+  render();
+</script>
+</body>
+</html>
