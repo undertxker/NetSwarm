@@ -566,7 +566,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                           backing: .buffered, defer: false)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         window.title = version.map { "NetSwarm " + $0 } ?? "NetSwarm"
-        window.backgroundColor = NSColor(srgbRed: 0.067, green: 0.09, blue: 0.098, alpha: 1)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = NSColor(srgbRed: 20.0 / 255, green: 33.0 / 255, blue: 61.0 / 255, alpha: 1)
         window.minSize = NSSize(width: 565, height: 510)
         window.contentView = web
         window.center()

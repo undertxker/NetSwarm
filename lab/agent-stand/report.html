@@ -5,11 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Отчёт NetSwarm</title>
   <style>
-    :root { color-scheme: light dark; --ink: light-dark(#182926,#e3f1eb); --paper: light-dark(#f6faf7,#131c1a);
-      --line: light-dark(#ccd9d3,#3c5049); --muted: light-dark(#4b655b,#aac1b6);
-      --green: light-dark(#146747,#9ce1b7); --red: light-dark(#9d3227,#ffb1a5); }
+    :root { color-scheme: dark; --navy:#14213D; --cream:#f4ede0; --coral:#ff6b5b;
+      --ink:var(--cream); --line:#465575; --muted:#bbc0cc; --red:#84203e; }
     * { box-sizing: border-box; }
-    body { margin: 0; font: 16px/1.5 system-ui,sans-serif; color: var(--ink); background: var(--paper); }
+    body { margin: 0; font: 16px/1.5 system-ui,sans-serif; color: var(--ink); background: var(--navy); }
     main { max-width: 58rem; margin: auto; padding: clamp(1rem,5vw,3rem); }
     h1, h2, p { margin: 0; }
     h1 { font-size: clamp(1.8rem,5vw,2.55rem); letter-spacing: -.04em; line-height: 1.15; }
@@ -27,17 +26,20 @@
     code { overflow-wrap: anywhere; }
     .controls { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; margin: 1.55rem 0 1rem; }
     label { display: grid; gap: .25rem; }
-    select { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line);
+    select { color-scheme: light; font: inherit; color: var(--navy); background: var(--cream); border: 1px solid var(--line);
       border-radius: .45rem; min-height: 2.75rem; padding: .35rem .55rem; }
-    #outcome { margin-top: .25rem; color: var(--green); }
-    #events { list-style: none; padding: 0; margin: 1rem 0 0; border-top: 1px solid var(--line); }
+    #outcome { margin-top: .25rem; color: var(--coral); }
+    #events { color-scheme: light; --ink:var(--navy); --muted:#534d49; --line:#bcb3a6;
+      list-style: none; padding: 0 1rem; margin: 1rem 0 0; border: 1px solid var(--line); border-radius: .6rem;
+      background: var(--cream); color: var(--ink); }
     #events li { display: grid; grid-template-columns: 7rem minmax(0,1fr); gap: .75rem;
       padding: .7rem 0; border-bottom: 1px solid var(--line); }
+    #events li:last-child { border-bottom: 0; }
     .meta { font-variant-numeric: tabular-nums; }
     .meta time, .meta small { display: block; }
     .measurements, .evidence { color: var(--muted); }
     #events li[data-stage="stimulus"] .description { color: var(--red); }
-    #events li[data-stage="verification"] .description { color: var(--green); }
+    #events li[data-stage="verification"] .description { color: var(--ink); }
     @media (max-width: 36rem) {
       .topology { flex-direction: column; align-items: stretch; }
       .topology li, .topology li:last-child { flex-direction: column; flex: auto; }

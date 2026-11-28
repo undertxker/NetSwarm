@@ -6,30 +6,30 @@
   <title>NetSwarm · поединок агентов</title>
   <style>
     :root {
-      color-scheme: light dark;
-      --bg: light-dark(#f4f6f1, #141a17);
-      --panel: light-dark(#fff, #1b241f);
-      --line: light-dark(#d2dbd3, #3a4a40);
-      --ink: light-dark(#14251c, #edf3ed);
-      --sub: light-dark(#51645a, #abbdb0);
-      --accent: light-dark(#216748, #9fddbb);
-      --alert: light-dark(#992e24, #ffb4a5);
+      color-scheme: dark;
+      --navy: #14213D;
+      --cream: #f4ede0;
+      --coral: #ff6b5b;
+      --line: #465575;
+      --ink: var(--cream);
+      --sub: #bbc0cc;
+      --alert: #ffadbc;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
+    body { margin: 0; background: var(--navy); color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
     main { max-width: 64rem; margin: auto; padding: clamp(1rem, 5vw, 3.25rem); }
     h1, h2, h3, p { margin: 0; }
     h1 { font-size: clamp(1.75rem, 5vw, 2.55rem); line-height: 1.1; letter-spacing: -.035em; }
     h2 { font-size: 1.2rem; }
     h3 { font-size: 1rem; }
     button, select { min-height: 2.65rem; border: 1px solid var(--line); border-radius: .5rem;
-      padding: .35rem .7rem; background: var(--panel); color: inherit; font: inherit; }
+      padding: .35rem .7rem; background: var(--navy); color: inherit; font: inherit; }
     button:not(:disabled) { cursor: pointer; }
     button:disabled { opacity: .55; }
-    button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+    #play, button[aria-pressed="true"] { background: var(--coral); border-color: var(--coral); color: var(--navy); }
     .muted { color: var(--sub); }
     .failure { color: var(--alert); }
-    .ok { color: var(--accent); }
+    .ok { color: var(--ink); }
     header p { margin-top: .45rem; }
     .controls, .phases { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
     .controls { margin: 1.5rem 0 .9rem; }
@@ -37,9 +37,11 @@
     .phases { margin: .65rem 0 .4rem; }
     #rule { margin-top: .75rem; }
     .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; margin-top: 1rem; }
-    article { border: 1px solid var(--line); border-radius: .7rem; padding: 1rem; background: var(--panel); }
+    article { color-scheme: light; --line: #bcb3a6; --ink: var(--navy); --sub: #534d49; --alert: #84203e;
+      color: var(--ink); border: 1px solid var(--line); border-radius: .7rem; padding: 1rem; background: var(--cream); }
+    article.eliminated { --line: #9b3551; background: #f6d9e3; }
     .team-head { display: flex; gap: .6rem; align-items: baseline; justify-content: space-between; }
-    .health { display: block; width: 100%; margin: .35rem 0 .6rem; accent-color: var(--accent); }
+    .health { display: block; width: 100%; margin: .35rem 0 .6rem; accent-color: var(--navy); }
     .role, .team-result { padding-top: .7rem; margin-top: .65rem; border-top: 1px solid var(--line); }
     .line { margin-top: .25rem; }
     #summary { margin-top: 1rem; min-height: 1.5rem; }
@@ -126,6 +128,7 @@
     const card = node('article', '');
     const head = node('div', '', 'team-head');
     const points = phase === 2 ? data.after : data.before;
+    card.classList.toggle('eliminated', points === 0);
     const tone = points ? 'ok numbers' : 'failure numbers';
     head.append(node('h2', `ПК ${team}`), node('strong', points ? `${points}/${report.start_reserve}` : 'Вышел из игры', tone));
     const bar = node('progress', '', 'health');
