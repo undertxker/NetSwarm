@@ -79,7 +79,7 @@ h3 {font-size:15px}
 .picker select {width:100%;background:var(--field);color:var(--text);border:1px solid var(--edge);border-radius:5px;padding:6px 8px;font:inherit}
 .panel .action {width:100%;text-align:left}
 .panel .action:not(:disabled) {border-color:var(--edge);color:var(--ink)}
-#toggle:not(:disabled),#toggle-live:not(:disabled),#start-lab:not(:disabled),#agent-run:not(:disabled) {
+#toggle:not(:disabled),#toggle-live:not(:disabled),#start-lab:not(:disabled),#agent-run:not(:disabled),#defender-live:not(:disabled) {
   border-color:var(--accent);background:var(--accent);color:var(--ink);font-weight:650;
 }
 .log {margin-top:25px;padding:14px 17px;border:1px solid var(--edge);border-radius:10px;background:var(--panel)}
@@ -177,6 +177,10 @@ h3 {font-size:15px}
 .agent-card dt {color:var(--mute)}
 .agent-card dd {margin:0;text-align:right}
 .agent-issues {margin:8px 0 15px;padding-left:22px}
+.defender-toolbar {align-items:center}
+.defender-toolbar p {margin:0}
+.defender-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))}
+.defender-high {border-left:4px solid var(--down-line)}
 .lldp-sources {margin:8px 0 0;padding:0;list-style:none}
 .lldp-sources li {display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--edge);padding:7px 0}
 .editor-empty {position:absolute;inset:42% 10% auto;text-align:center;color:var(--mute);pointer-events:none}
@@ -393,6 +397,7 @@ h3 {font-size:15px}
   </div>
   <div class="mode agent-switch" role="group" aria-label="Раздел ИИ-агентов">
     <button type="button" data-agent-view="analysis" aria-pressed="true" aria-controls="agent-analysis">Анализ журналов</button>
+    <button type="button" data-agent-view="defender" aria-pressed="false" aria-controls="agent-defender">Защита сети</button>
     <button type="button" data-agent-view="duel" aria-pressed="false" aria-controls="agent-duel">Поединок</button>
   </div>
   <div id="agent-analysis">
@@ -424,6 +429,36 @@ h3 {font-size:15px}
     <div class="agent-grid" id="agent-evidence"></div>
   </section>
   </div>
+  <section id="agent-defender" aria-label="Защитный агент" hidden>
+    <div class="surface agent-toolbar defender-toolbar">
+      <div class="agent-input">
+        <strong>Защитный агент</strong>
+        <p class="meta">Проверь контейнеры в Lima или настройки в файле топологии Containerlab.</p>
+      </div>
+      <div class="agent-actions">
+        <button type="button" class="button" id="defender-live" data-defender="defenderLive">Проверить Lima</button>
+        <button type="button" class="button" data-defender="defenderPick">Открыть топологию…</button>
+      </div>
+    </div>
+    <p class="meta agent-status" id="defender-status" role="status"></p>
+    <div id="defender-report" hidden>
+      <div class="live-heading">
+        <div><h2 id="defender-title"></h2><p class="meta" id="defender-coverage"></p></div>
+        <div class="agent-actions">
+          <button type="button" class="button" data-defender="defenderRefresh">Перепроверить</button>
+          <button type="button" class="button" data-defender="defenderSave">Сохранить отчёт…</button>
+        </div>
+      </div>
+      <div class="agent-actions">
+        <button type="button" class="button" data-defender="defenderApply" hidden>Применить к файлу…</button>
+        <button type="button" class="button" data-defender="defenderRollback" hidden>Восстановить из копии…</button>
+        <button type="button" class="button" data-defender="defenderPriority" hidden>Приоритеты с Qwen</button>
+      </div>
+      <p class="meta agent-status" id="defender-detail"></p>
+      <ul class="agent-issues" id="defender-changes" hidden></ul>
+      <div class="agent-grid defender-grid" id="defender-evidence"></div>
+    </div>
+  </section>
   <section id="agent-duel" aria-label="Поединок" hidden>
     <label class="duel-picker">Запись партии
       <select id="duel-match">
@@ -451,7 +486,8 @@ function nativeRequest(action, data={}) {
   const id = String(++requestNumber);
   return new Promise(resolve => {
     const timeout=action==="start" ? 170000 : action==="searchLAN" || action==="agentRun" ? 120000 : 65000;
-    const timer = ["agentPick","agentSave"].includes(action) ? null : setTimeout(() => {
+    const modalActions=["agentPick","agentSave","defenderPick","defenderApply","defenderRollback","defenderSave"];
+    const timer = modalActions.includes(action) ? null : setTimeout(() => {
       requests.delete(id);
       resolve({error:"Приложение не получило ответ вовремя."});
     }, timeout);
@@ -1931,6 +1967,70 @@ byId("agent-save").addEventListener("click",async()=>{
   if (result.error) agentStatus(result.error,true);
   else if (result.saved) agentStatus("Сохранён файл "+result.saved);
 });
+const defenderActions=document.querySelectorAll("[data-defender]");
+function defenderStatus(message, failed=false) {
+  const status=byId("defender-status");
+  status.textContent=message;
+  status.classList.toggle("failed",failed);
+}
+function showDefenderReport(report) {
+  byId("defender-report").hidden=false;
+  byId("defender-title").textContent=report.name;
+  byId("defender-coverage").textContent=report.source==="live"
+    ? `Проверено работающих контейнеров: ${report.count} · Docker ${report.docker}`
+    : `Узлов в топологии: ${report.count} · проверка файла`;
+  const fixes=report.findings.filter(item=>item.fix).length;
+  const detail=[];
+  const changes=report.event?.changes ?? [];
+  if (changes.length) detail.push(`Исправлено публикаций: ${changes.length}. Файл проверен повторно. Изменения вступят в силу после развёртывания.`);
+  if (report.event?.action==="restored") detail.push("Исходный файл восстановлен и проверен повторно.");
+  if (report.backup) detail.push(`Резервная копия рядом с топологией — ${report.backup}.`);
+  if (report.modelPriority) detail.push(`Приоритеты Qwen: ${report.modelPriority.priority.join(" → ")}.`);
+  if (!report.event && fixes && !report.canApply) detail.push("Применение недоступно, пока рядом лежит резервная копия другой версии.");
+  if (!report.findings.length) detail.push("По проверенным правилам замечаний нет.");
+  byId("defender-detail").textContent=detail.join(" ");
+  byId("defender-detail").hidden=!detail.length;
+  byId("defender-changes").hidden=!changes.length;
+  byId("defender-changes").replaceChildren(...changes.map(change=>{
+    const row=document.createElement("li");
+    row.textContent=`${change.node} · ${change.before} → ${change.after}`;
+    return row;
+  }));
+  for (const [action,visible] of Object.entries({defenderApply:report.canApply,defenderRollback:report.canRollback,defenderPriority:report.findings.length})) {
+    document.querySelector(`[data-defender="${action}"]`).hidden=!visible;
+  }
+  byId("defender-evidence").replaceChildren(...report.findings.map(item=>{
+    const card=agentCard(item.title);
+    card.classList.toggle("defender-high",item.level==="high");
+    const node=document.createElement("p"), evidence=document.createElement("p"), advice=document.createElement("p");
+    node.className="meta";
+    node.textContent=item.node;
+    evidence.textContent=item.evidence;
+    advice.textContent=item.advice;
+    card.append(node,evidence,advice);
+    if (item.fix) {
+      const fix=document.createElement("p");
+      fix.textContent=`После исправления: ${item.fix}`;
+      card.append(fix);
+    }
+    return card;
+  }));
+}
+for (const button of defenderActions) {
+  button.addEventListener("click",async()=>{
+    const action=button.dataset.defender;
+    for (const control of defenderActions) control.disabled=true;
+    defenderStatus(action==="defenderPriority" ? "Qwen расставляет приоритеты…" : "Запрос защитному агенту…");
+    try {
+      const result=await nativeRequest(action);
+      if (result.error) { defenderStatus(result.error,true); return; }
+      if (result.report) showDefenderReport(result.report);
+      defenderStatus(result.saved ? `Отчёт сохранён в ${result.saved}` : "");
+    } finally {
+      for (const control of defenderActions) control.disabled=false;
+    }
+  });
+}
 let duelRequest=0;
 let duelLoaded="";
 const duelFrame=byId("duel-frame");
@@ -1959,13 +2059,12 @@ window.addEventListener("message",event=>{
 byId("duel-match").addEventListener("change",loadDuelMatch);
 for (const button of document.querySelectorAll("[data-agent-view]")) {
   button.addEventListener("click",()=>{
-    const duel=button.dataset.agentView==="duel";
-    byId("agent-analysis").hidden=duel;
-    byId("agent-duel").hidden=!duel;
+    const view=button.dataset.agentView;
     for (const other of document.querySelectorAll("[data-agent-view]")) {
       other.setAttribute("aria-pressed",String(other===button));
+      byId("agent-"+other.dataset.agentView).hidden=other!==button;
     }
-    if (duel) loadDuelMatch();
+    if (view==="duel") loadDuelMatch();
   });
 }
 for (const button of document.querySelectorAll("[data-mode]")) {

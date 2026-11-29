@@ -540,6 +540,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private var selectedAgentInput: URL?
     private var agentReport: Data?
     private var agentBusy = false
+    private var defenderFile: URL?
+    private var defenderReport: [String: Any]?
+    private var defenderBusy = false
     private var window: NSWindow!
     private var web: WKWebView!
     private var dashboard: URL!
@@ -641,6 +644,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["devices": try encodedDevices(devices)])
         case "agentSetup":
             reply(id, agentSetup())
+        case "defenderLive", "defenderPick", "defenderRefresh", "defenderApply", "defenderRollback", "defenderPriority", "defenderSave":
+            guard !defenderBusy else { throw OperationError("Защитный агент уже обрабатывает запрос.") }
+            try handleDefender(action, id: id)
         case "duelReplay":
             let match = field("match", in: data)
             guard ["history", "control"].contains(match),
@@ -871,6 +877,115 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 reply(id, ["saved": destination.lastPathComponent])
             } catch {
                 reply(id, ["error": error.localizedDescription])
+            }
+        }
+    }
+
+    private func handleDefender(_ action: String, id: String) throws {
+        switch action {
+        case "defenderPick":
+            let panel = NSOpenPanel()
+            panel.message = "Выбери файл топологии Containerlab."
+            panel.allowedContentTypes = ["yml", "yaml"].compactMap { UTType(filenameExtension: $0) } + [.json]
+            panel.directoryURL = defenderFile?.deletingLastPathComponent()
+            defenderBusy = true
+            panel.beginSheetModal(for: window) { [weak self] response in
+                guard let self else { return }
+                defenderBusy = false
+                guard response == .OK, let source = panel.url else { reply(id, ["cancelled": true]); return }
+                runDefender(["audit", source.path], id: id, source: source)
+            }
+        case "defenderLive", "defenderRefresh":
+            if action == "defenderRefresh", defenderReport?["source"] as? String == "file", let file = defenderFile {
+                runDefender(["audit", file.path], id: id, source: file)
+            } else {
+                guard let lab = Lab.installed() else { throw OperationError("Lima со стендом NetSwarm не найдена.") }
+                runDefender(["live", lab.executable.path, lab.home.path], id: id)
+            }
+        case "defenderApply", "defenderRollback":
+            let apply = action == "defenderApply"
+            guard let file = defenderFile, defenderReport?[apply ? "canApply" : "canRollback"] as? Bool == true,
+                  let fingerprint = defenderReport?["fingerprint"] as? String else {
+                throw OperationError("Сначала проверь файл топологии.")
+            }
+            let alert = NSAlert()
+            alert.messageText = apply ? "Применить исправления к \(file.lastPathComponent)?" : "Восстановить \(file.lastPathComponent)?"
+            alert.informativeText = apply
+                ? "Агент ограничит показанные в отчёте порты адресом localhost и сохранит резервную копию. При следующем развёртывании клиенты с других устройств потеряют доступ к этим портам."
+                : "Агент восстановит исходное содержимое файла из резервной копии."
+            alert.addButton(withTitle: apply ? "Применить" : "Восстановить")
+            alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+            defenderBusy = true
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self else { return }
+                defenderBusy = false
+                guard response == .alertFirstButtonReturn else { reply(id, ["cancelled": true]); return }
+                runDefender([apply ? "apply" : "rollback", file.path, fingerprint], id: id, source: file)
+            }
+        case "defenderPriority":
+            guard let findings = defenderReport?["findings"] as? [[String: Any]], !findings.isEmpty else {
+                throw OperationError("Запусти проверку с замечаниями.")
+            }
+            var summary: [String: Int] = [:]
+            for item in findings {
+                if let rule = item["rule"] as? String { summary[rule, default: 0] += 1 }
+            }
+            let input = String(decoding: try JSONEncoder().encode(summary), as: UTF8.self)
+            runDefender(["explain", input], id: id)
+        default:
+            guard let report = defenderReport else { throw OperationError("Сначала запусти проверку.") }
+            let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.json]
+            panel.nameFieldStringValue = "NetSwarm-защита.json"
+            defenderBusy = true
+            panel.beginSheetModal(for: window) { [weak self] response in
+                guard let self else { return }
+                defenderBusy = false
+                guard response == .OK, let path = panel.url else { reply(id, ["cancelled": true]); return }
+                do {
+                    try data.write(to: path, options: .atomic)
+                    reply(id, ["saved": path.lastPathComponent])
+                } catch {
+                    reply(id, ["error": error.localizedDescription])
+                }
+            }
+        }
+    }
+
+    private func runDefender(_ arguments: [String], id: String, source: URL? = nil) {
+        guard let script = Bundle.main.url(forResource: "defender", withExtension: "py") else {
+            reply(id, ["error": "Защитный агент отсутствует в NetSwarm.app."])
+            return
+        }
+        defenderBusy = true
+        probeQueue.async { [self] in
+            let result: Result<[String: Any], Error> = Result {
+                let output = try runCommand(URL(fileURLWithPath: "/usr/bin/python3"),
+                                            ["-B", script.path] + arguments, timeout: 50)
+                guard output.status == 0 else {
+                    let detail = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw OperationError(detail.isEmpty ? "Защитный агент завершился с ошибкой." : String(detail.suffix(650)))
+                }
+                guard let report = try JSONSerialization.jsonObject(with: output.stdout) as? [String: Any] else {
+                    throw OperationError("Отчёт защитного агента недоступен.")
+                }
+                return report
+            }
+            DispatchQueue.main.async { [self] in
+                defenderBusy = false
+                switch result {
+                case .success(let report):
+                    if arguments.first == "explain" {
+                        defenderReport?["modelPriority"] = report
+                    } else {
+                        defenderFile = source
+                        defenderReport = report
+                    }
+                    reply(id, ["report": defenderReport ?? report])
+                case .failure(let error):
+                    reply(id, ["error": error.localizedDescription])
+                }
             }
         }
     }
