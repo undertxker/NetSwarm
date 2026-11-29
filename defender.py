@@ -21,7 +21,9 @@ PORT = re.compile(r"(?:(?P<ip>\[[0-9a-fA-F:]+\]|[0-9]+(?:\.[0-9]+){3}):)?(?:(?P<
 LABS = {"netswarm", "nsagents"}
 RULE_NAMES = {"published_port": "Публикация портов", "unresolved_port": "Публикация для ручной проверки",
               "host_network": "Сеть хоста", "host_pid": "Процессы хоста", "privileged": "Привилегии контейнера",
-              "host_mount": "Критичные монтирования"}
+              "host_mount": "Критичные монтирования", "mac_firewall": "Брандмауэр macOS",
+              "mac_listeners": "Службы Mac на сетевых интерфейсах", "cleartext_http": "Настройки HTTP",
+              "cleartext_snmp": "Настройки SNMPv2c", "announced_http": "Объявленные HTTP-службы"}
 DOCKER_FIELDS = ('{"name":{{json .Name}},"lab":{{json (index .Config.Labels "containerlab")}},'
                  '"running":{{json .State.Running}},"privileged":{{json .HostConfig.Privileged}},'
                  '"network":{{json .HostConfig.NetworkMode}},"pid":{{json .HostConfig.PidMode}},'

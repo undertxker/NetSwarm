@@ -79,7 +79,7 @@ h3 {font-size:15px}
 .picker select {width:100%;background:var(--field);color:var(--text);border:1px solid var(--edge);border-radius:5px;padding:6px 8px;font:inherit}
 .panel .action {width:100%;text-align:left}
 .panel .action:not(:disabled) {border-color:var(--edge);color:var(--ink)}
-#toggle:not(:disabled),#toggle-live:not(:disabled),#start-lab:not(:disabled),#agent-run:not(:disabled),#defender-live:not(:disabled) {
+#toggle:not(:disabled),#toggle-live:not(:disabled),#start-lab:not(:disabled),#agent-run:not(:disabled),#defender-lan:not(:disabled) {
   border-color:var(--accent);background:var(--accent);color:var(--ink);font-weight:650;
 }
 .log {margin-top:25px;padding:14px 17px;border:1px solid var(--edge);border-radius:10px;background:var(--panel)}
@@ -262,6 +262,7 @@ h3 {font-size:15px}
       <label class="lan-filter" id="lan-search-option" hidden><input type="checkbox" id="auto-discover-lan" checked>Автопоиск устройств</label>
       <label class="lan-filter" id="stale-filter" hidden><input type="checkbox" id="hide-stale">Скрыть устаревшие записи</label>
       <label class="lan-filter" id="equipment-filter" hidden><input type="checkbox" id="equipment-only">Топология оборудования</label>
+      <button type="button" class="button" id="defender-from-map" hidden>Проверить безопасность</button>
       <button type="button" class="button" id="refresh-live">Обновить</button>
     </div>
   </div>
@@ -433,10 +434,11 @@ h3 {font-size:15px}
     <div class="surface agent-toolbar defender-toolbar">
       <div class="agent-input">
         <strong>Защитный агент</strong>
-        <p class="meta">Проверь контейнеры в Lima или настройки в файле топологии Containerlab.</p>
+        <p class="meta">Проверь текущую сеть Mac, контейнеры Lima или файл топологии Containerlab.</p>
       </div>
       <div class="agent-actions">
-        <button type="button" class="button" id="defender-live" data-defender="defenderLive">Проверить Lima</button>
+        <button type="button" class="button" id="defender-lan" data-defender="defenderLAN">Проверить локальную сеть</button>
+        <button type="button" class="button" data-defender="defenderLive">Проверить Lima</button>
         <button type="button" class="button" data-defender="defenderPick">Открыть топологию…</button>
       </div>
     </div>
@@ -452,11 +454,16 @@ h3 {font-size:15px}
       <div class="agent-actions">
         <button type="button" class="button" data-defender="defenderApply" hidden>Применить к файлу…</button>
         <button type="button" class="button" data-defender="defenderRollback" hidden>Восстановить из копии…</button>
+        <button type="button" class="button" data-defender="defenderFirewall" hidden>Настройки брандмауэра Mac</button>
         <button type="button" class="button" data-defender="defenderPriority" hidden>Приоритеты с Qwen</button>
       </div>
       <p class="meta agent-status" id="defender-detail"></p>
       <ul class="agent-issues" id="defender-changes" hidden></ul>
       <div class="agent-grid defender-grid" id="defender-evidence"></div>
+      <details class="surface agent-card" id="defender-peers" hidden>
+        <summary>Наблюдаемые адреса</summary>
+        <ul class="agent-issues" id="defender-peer-list"></ul>
+      </details>
     </div>
   </section>
   <section id="agent-duel" aria-label="Поединок" hidden>
@@ -937,6 +944,7 @@ function renderLive() {
     ? "Контейнеры и пары портов, которые видит Linux. Выбери узел или кабель для подробностей."
     : "Устройства локальной сети, IP-маршрут через шлюз и сведения о физических кабелях.";
   byId("device-page").hidden = isLima;
+  byId("defender-from-map").hidden = !mac || isLima;
   if (!isLima) renderLANProbes();
   byId("live-diagnostics").hidden = !isLima;
   byId("live-route-key").hidden = !isLima;
@@ -1523,6 +1531,11 @@ window.netSwarmNetworkChanged=()=>{
   knownPingPeers.clear();
   lastMACByHost.clear();
   deviceResults.clear();
+  if (defenderSource==="lan") {
+    defenderSource="";
+    byId("defender-report").hidden=true;
+    defenderStatus("Сеть сменилась. Запусти проверку заново.");
+  }
   updateLANSearch();
   if (discoveryActive) {
     renderDevices();
@@ -1968,19 +1981,38 @@ byId("agent-save").addEventListener("click",async()=>{
   else if (result.saved) agentStatus("Сохранён файл "+result.saved);
 });
 const defenderActions=document.querySelectorAll("[data-defender]");
+let defenderSource="";
 function defenderStatus(message, failed=false) {
   const status=byId("defender-status");
   status.textContent=message;
   status.classList.toggle("failed",failed);
 }
 function showDefenderReport(report) {
+  defenderSource=report.source;
   byId("defender-report").hidden=false;
   byId("defender-title").textContent=report.name;
-  byId("defender-coverage").textContent=report.source==="live"
-    ? `Проверено работающих контейнеров: ${report.count} · Docker ${report.docker}`
-    : `Узлов в топологии: ${report.count} · проверка файла`;
+  const coverage=byId("defender-coverage");
+  const peerDetails=byId("defender-peers");
+  const isLAN=report.source==="lan";
+  if (isLAN) {
+    const firewall={on:"включён",off:"выключен",unknown:"состояние не удалось прочитать"};
+    coverage.textContent=`Наблюдаемых адресов: ${report.count} · ${report.interfaces.join(", ")} · Брандмауэр Mac ${firewall[report.firewall]}`;
+  } else {
+    coverage.textContent=report.source==="live"
+      ? `Проверено работающих контейнеров: ${report.count} · Docker ${report.docker}`
+      : `Узлов в топологии: ${report.count} · проверка файла`;
+  }
+  peerDetails.hidden=!isLAN || !report.peers.length;
+  byId("defender-peer-list").replaceChildren(...(report.peers ?? []).map(peer=>{
+    const row=document.createElement("li");
+    const reachability=peer.reachability ? neighborEvidence[peer.reachability] : "";
+    row.textContent=[peer.host,peer.role==="gateway" ? "Шлюз" : peer.name,peer.interface,peer.source,reachability].filter(Boolean).join(" · ");
+    return row;
+  }));
   const fixes=report.findings.filter(item=>item.fix).length;
   const detail=[];
+  if (isLAN) detail.push("Проверены настройки Mac, сохранённые способы управления и объявления Bonjour. Для проверки внутренних настроек роутера и других устройств нужен доступ к их конфигурации.");
+  if (isLAN && !report.tcpAvailable) detail.push("Таблица TCP Mac недоступна.");
   const changes=report.event?.changes ?? [];
   if (changes.length) detail.push(`Исправлено публикаций: ${changes.length}. Файл проверен повторно. Изменения вступят в силу после развёртывания.`);
   if (report.event?.action==="restored") detail.push("Исходный файл восстановлен и проверен повторно.");
@@ -1996,7 +2028,9 @@ function showDefenderReport(report) {
     row.textContent=`${change.node} · ${change.before} → ${change.after}`;
     return row;
   }));
-  for (const [action,visible] of Object.entries({defenderApply:report.canApply,defenderRollback:report.canRollback,defenderPriority:report.findings.length})) {
+  const visibleActions={defenderApply:report.canApply,defenderRollback:report.canRollback,
+    defenderFirewall:isLAN && report.firewall!=="on",defenderPriority:report.findings.length};
+  for (const [action,visible] of Object.entries(visibleActions)) {
     document.querySelector(`[data-defender="${action}"]`).hidden=!visible;
   }
   byId("defender-evidence").replaceChildren(...report.findings.map(item=>{
@@ -2016,21 +2050,28 @@ function showDefenderReport(report) {
     return card;
   }));
 }
-for (const button of defenderActions) {
-  button.addEventListener("click",async()=>{
-    const action=button.dataset.defender;
-    for (const control of defenderActions) control.disabled=true;
-    defenderStatus(action==="defenderPriority" ? "Qwen расставляет приоритеты…" : "Запрос защитному агенту…");
-    try {
-      const result=await nativeRequest(action);
-      if (result.error) { defenderStatus(result.error,true); return; }
-      if (result.report) showDefenderReport(result.report);
-      defenderStatus(result.saved ? `Отчёт сохранён в ${result.saved}` : "");
-    } finally {
-      for (const control of defenderActions) control.disabled=false;
-    }
-  });
+async function requestDefender(action) {
+  for (const control of defenderActions) control.disabled=true;
+  byId("defender-from-map").disabled=true;
+  defenderStatus(action==="defenderPriority" ? "Qwen расставляет приоритеты…" : "Запрос защитному агенту…");
+  try {
+    const result=await nativeRequest(action);
+    if (result.error) { defenderStatus(result.error,true); return; }
+    if (result.report) showDefenderReport(result.report);
+    if (result.saved) defenderStatus(`Отчёт сохранён в ${result.saved}`);
+    else if (action==="defenderFirewall") defenderStatus("После изменения настроек нажми «Перепроверить».");
+    else defenderStatus("");
+  } finally {
+    for (const control of defenderActions) control.disabled=false;
+    byId("defender-from-map").disabled=false;
+  }
 }
+for (const button of defenderActions) button.addEventListener("click",()=>requestDefender(button.dataset.defender));
+byId("defender-from-map").addEventListener("click",()=>{
+  requestDefender("defenderLAN");
+  document.querySelector('[data-mode="agents"]').click();
+  document.querySelector('[data-agent-view="defender"]').click();
+});
 let duelRequest=0;
 let duelLoaded="";
 const duelFrame=byId("duel-frame");

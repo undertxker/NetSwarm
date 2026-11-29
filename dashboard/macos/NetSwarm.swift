@@ -644,7 +644,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["devices": try encodedDevices(devices)])
         case "agentSetup":
             reply(id, agentSetup())
-        case "defenderLive", "defenderPick", "defenderRefresh", "defenderApply", "defenderRollback", "defenderPriority", "defenderSave":
+        case "defenderLAN", "defenderFirewall", "defenderLive", "defenderPick", "defenderRefresh", "defenderApply", "defenderRollback", "defenderPriority", "defenderSave":
             guard !defenderBusy else { throw OperationError("Защитный агент уже обрабатывает запрос.") }
             try handleDefender(action, id: id)
         case "duelReplay":
@@ -883,6 +883,22 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
 
     private func handleDefender(_ action: String, id: String) throws {
         switch action {
+        case "defenderLAN":
+            runLANDefender(id: id)
+        case "defenderFirewall":
+            guard defenderReport?["source"] as? String == "lan" else {
+                throw OperationError("Сначала проверь локальную сеть.")
+            }
+            let settings: String
+            if #available(macOS 13, *) {
+                settings = "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall"
+            } else {
+                settings = "x-apple.systempreferences:com.apple.preference.security?Firewall"
+            }
+            guard let url = URL(string: settings), NSWorkspace.shared.open(url) else {
+                throw OperationError("Открой «Брандмауэр» в настройках macOS.")
+            }
+            reply(id, ["ok": true])
         case "defenderPick":
             let panel = NSOpenPanel()
             panel.message = "Выбери файл топологии Containerlab."
@@ -896,7 +912,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 runDefender(["audit", source.path], id: id, source: source)
             }
         case "defenderLive", "defenderRefresh":
-            if action == "defenderRefresh", defenderReport?["source"] as? String == "file", let file = defenderFile {
+            let source = action == "defenderRefresh" ? defenderReport?["source"] as? String : nil
+            if source == "lan" {
+                runLANDefender(id: id)
+            } else if source == "file", let file = defenderFile {
                 runDefender(["audit", file.path], id: id, source: file)
             } else {
                 guard let lab = Lab.installed() else { throw OperationError("Lima со стендом NetSwarm не найдена.") }
@@ -958,6 +977,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["error": "Защитный агент отсутствует в NetSwarm.app."])
             return
         }
+        let lanEpoch = arguments.first == "explain" && defenderReport?["source"] as? String == "lan" ? networkEpoch : nil
         defenderBusy = true
         probeQueue.async { [self] in
             let result: Result<[String: Any], Error> = Result {
@@ -974,6 +994,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             }
             DispatchQueue.main.async { [self] in
                 defenderBusy = false
+                if let lanEpoch, lanEpoch != networkEpoch {
+                    reply(id, ["error": "Сеть сменилась. Запусти проверку заново."])
+                    return
+                }
                 switch result {
                 case .success(let report):
                     if arguments.first == "explain" {
@@ -988,6 +1012,115 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 }
             }
         }
+    }
+
+    private func runLANDefender(id: String) {
+        monitorNetwork()
+        let epoch = networkEpoch
+        let browse = discovery ?? Discovery()
+        let browseDelay: TimeInterval = discovery == nil ? 1.5 : 0
+        let webDevices = devices.filter { $0.web == "http" }
+        let snmpHosts = lldpSources.values.filter { $0.version == "2c" }.map(\.host).sorted()
+        defenderBusy = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + browseDelay) { [self] in
+            guard epoch == networkEpoch else {
+                defenderBusy = false
+                reply(id, ["error": "Сеть сменилась. Запусти проверку заново."])
+                return
+            }
+            let services = browse.services
+            probeQueue.async { [self] in
+                let local = localAddresses()
+                let neighbors = collectNeighbors(services, local: local)
+                let report = lanProtectionReport(local: local, neighbors: neighbors, webDevices: webDevices, snmpHosts: snmpHosts)
+                DispatchQueue.main.async { [self] in
+                    defenderBusy = false
+                    guard epoch == networkEpoch else {
+                        reply(id, ["error": "Сеть сменилась. Запусти проверку заново."])
+                        return
+                    }
+                    guard !local.isEmpty else {
+                        reply(id, ["error": "Mac не видит активного локального подключения."])
+                        return
+                    }
+                    defenderFile = nil
+                    defenderReport = report
+                    reply(id, ["report": report])
+                }
+            }
+        }
+    }
+
+    private func lanProtectionReport(local: [[String: String]], neighbors: [[String: String]],
+                                     webDevices: [Device], snmpHosts: [String]) -> [String: Any] {
+        let interfaces = Set(local.compactMap { $0["interface"] }).sorted()
+        let macHosts = Set(local.compactMap { $0["host"] })
+        var seen = Set<String>()
+        let peers = neighbors.filter { row in
+            guard row["role"] != "local", let host = row["host"], !macHosts.contains(host) else { return false }
+            return seen.insert(neighborKey(row) ?? host).inserted
+        }.sorted { ($0["host"] ?? "", $0["interface"] ?? "") < ($1["host"] ?? "", $1["interface"] ?? "") }
+        let observedNames = Set(peers.compactMap { $0["host"]?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) })
+        func here(_ host: String) -> Bool {
+            if let address = IPv4Address(host), local.contains(where: { sameIPv4Subnet(address, $0) }) { return true }
+            return observedNames.contains(host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")))
+        }
+        var findings: [[String: String]] = []
+        func add(_ node: String, _ rule: String, _ title: String, _ evidence: String, _ advice: String, level: String = "warning") {
+            findings.append(["node": node, "rule": rule, "title": title, "evidence": evidence, "advice": advice, "level": level])
+        }
+
+        let firewall = try? runCommand(URL(fileURLWithPath: "/usr/libexec/ApplicationFirewall/socketfilterfw"),
+                                       ["--getglobalstate"], timeout: 4)
+        let firewallOutput = String(decoding: firewall?.stdout ?? Data(), as: UTF8.self)
+        let firewallState: String
+        switch (firewall?.status, firewallOutput) {
+        case (0, let output) where output.contains("(State = 0)"): firewallState = "off"
+        case (0, let output) where ["(State = 1)", "(State = 2)"].contains(where: output.contains): firewallState = "on"
+        default: firewallState = "unknown"
+        }
+        if firewallState == "off" {
+            add("Этот Mac", "mac_firewall", "Брандмауэр macOS выключен", "Состояние брандмауэра · 0",
+                "Открой настройки брандмауэра, включи его и нажми «Перепроверить». Проверь доступ к нужным сервисам.", level: "high")
+        }
+
+        let tcp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/netstat"), ["-an", "-p", "tcp"], timeout: 4)
+        let listeners = String(decoding: tcp?.stdout ?? Data(), as: UTF8.self).split(separator: "\n").compactMap { line -> String? in
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count >= 6, ["tcp4", "tcp6", "tcp46"].contains(fields[0]), fields[5] == "LISTEN",
+                  let separator = fields[3].lastIndex(of: "."), let port = UInt16(fields[3][fields[3].index(after: separator)...]) else { return nil }
+            let address = String(fields[3][..<separator])
+            if address == "*" { return "\(fields[0]) *:\(port)" }
+            guard ["0.0.0.0", "::"].contains(address) || macHosts.contains(address) else { return nil }
+            return "\(fields[0]) [\(address)]:\(port)"
+        }
+        let visibleListeners = Set(listeners).sorted()
+        if !visibleListeners.isEmpty {
+            add("Этот Mac", "mac_listeners", "TCP-службы слушают сетевые интерфейсы",
+                visibleListeners.joined(separator: " · "),
+                "Проверь, какие службы нужны другим устройствам. Фактический доступ также зависит от брандмауэра.")
+        }
+        for device in webDevices where here(device.host) {
+            add(device.name, "cleartext_http", "В NetSwarm сохранена HTTP-ссылка управления", device.host,
+                "Проверь, поддерживает ли устройство HTTPS, и сохрани HTTPS-ссылку после настройки.")
+        }
+        for host in snmpHosts where here(host) {
+            add(host, "cleartext_snmp", "Опрос LLDP настроен на SNMPv2c", "Версия источника в NetSwarm · 2c",
+                "Если оборудование поддерживает SNMPv3, настрой на нём аутентификацию и шифрование, затем обнови источник LLDP.")
+        }
+        var announced = Set<String>()
+        for service in neighbors where service["source"] == "Bonjour" && service["type"] == "_http._tcp." {
+            guard let name = service["name"], let host = service["host"], let port = service["port"].flatMap(UInt16.init), port > 0,
+                  let addresses = service["addresses"], let address = addresses.split(separator: ",").map(String.init)
+                    .first(where: { !macHosts.contains($0) && here($0) }), announced.insert(host + "|" + String(port)).inserted else { continue }
+            add(name, "announced_http", "Устройство объявляет HTTP через Bonjour", "\(address) · TCP \(port)",
+                "Проверь назначение службы. Если это панель управления, сверь наличие HTTPS в настройках устройства.")
+        }
+
+        return ["source": "lan", "name": "Локальная сеть Mac", "count": peers.count, "interfaces": interfaces,
+                "firewall": firewallState, "tcpAvailable": tcp?.status == 0, "findings": findings,
+                "peers": peers.map { row in row.filter { ["host", "interface", "name", "source", "role", "reachability"].contains($0.key) } },
+                "checkedAt": ISO8601DateFormatter().string(from: Date())]
     }
 
     private func monitorNetwork() {
@@ -1005,6 +1138,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 stopLANSearch()
                 lanSearchOffset = 0
                 lldpSources.removeAll()
+                if defenderReport?["source"] as? String == "lan" { defenderReport = nil }
                 if discovery != nil { discovery = Discovery() }
                 web.evaluateJavaScript("window.netSwarmNetworkChanged?.()", completionHandler: nil)
             }
@@ -1131,77 +1265,81 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         }
     }
 
+    private func collectNeighbors(_ services: [[String: String]], local: [[String: String]]) -> [[String: String]] {
+        let interfaces = Set(local.compactMap { $0["interface"] })
+        var neighbors = local + services
+        let arp = URL(fileURLWithPath: "/usr/sbin/arp")
+        let extendedARP = try? runCommand(arp, ["-anl"], timeout: 3)
+        let arpOutput = extendedARP?.status == 0 ? extendedARP?.stdout
+            : (try? runCommand(arp, ["-an"], timeout: 3))?.stdout
+        let ndp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/ndp"), ["-an"], timeout: 3)
+        let gateways = ["inet", "inet6"].flatMap { family -> [[String: String]] in
+            let routes = try? runCommand(URL(fileURLWithPath: "/usr/sbin/netstat"), ["-rn", "-f", family], timeout: 3)
+            return String(decoding: routes?.stdout ?? Data(), as: UTF8.self).split(separator: "\n").compactMap { line in
+                let fields = line.split(whereSeparator: \.isWhitespace)
+                guard fields.count >= 4, fields[0] == "default", interfaces.contains(String(fields[3])),
+                      let address = fields[1].split(separator: "%").first,
+                      IPv4Address(String(address)) != nil || IPv6Address(String(address)) != nil else { return nil }
+                return ["host": String(fields[1]), "interface": String(fields[3]), "name": "Маршрутизатор",
+                        "role": "gateway", "source": "Маршрутизация"]
+            }
+        }
+        let gatewayKeys = Set(gateways.compactMap(neighborKey))
+        var seen = Set<String>()
+        for line in String(decoding: arpOutput ?? Data(), as: UTF8.self).split(separator: "\n") {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count >= 5 else { continue }
+            let legacy = fields[4] == "on" && fields.count >= 6 && fields[1].hasPrefix("(") && fields[1].hasSuffix(")")
+            let host = legacy ? String(fields[1].dropFirst().dropLast()) : String(fields[0])
+            let mac = String(fields[legacy ? 3 : 1])
+            let interface = String(fields[legacy ? 5 : 4])
+            guard let address = IPv4Address(host), !address.isMulticast,
+                  interfaces.contains(interface), !mac.hasPrefix("("), mac != "ff:ff:ff:ff:ff:ff" else { continue }
+            let key = host + "|" + interface
+            let gateway = gatewayKeys.contains(key)
+            guard gateway || local.contains(where: { $0["interface"] == interface && sameIPv4Subnet(address, $0) }) else { continue }
+            let reachability = !legacy && (fields[2] == "expired" || fields[3] == "expired") ? "stale" : "cached"
+            var entry = ["host": host, "interface": interface, "mac": mac, "source": "ARP", "reachability": reachability]
+            if gateway {
+                entry["name"] = "Маршрутизатор"
+                entry["role"] = "gateway"
+            }
+            neighbors.append(entry)
+            seen.insert(key)
+        }
+        let ndpOutput = String(decoding: ndp?.stdout ?? Data(), as: UTF8.self)
+        for line in ndpOutput.split(separator: "\n").dropFirst() {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count >= 5, !fields[1].hasPrefix("("), fields[1].contains(":"),
+                  fields[3] != "permanent", fields[3] != "expired", interfaces.contains(String(fields[2])),
+                  let endpoint = fields[0].split(separator: "%", maxSplits: 1).first else { continue }
+            guard let address = IPv6Address(String(endpoint)), !address.isMulticast else { continue }
+            let reachability = fields[4] == "R" ? "reachable" : "stale"
+            var entry = ["host": String(fields[0]), "interface": String(fields[2]), "mac": String(fields[1]),
+                         "source": "NDP", "reachability": reachability]
+            let key = String(fields[0]) + "|" + String(fields[2])
+            if gatewayKeys.contains(key) {
+                entry["name"] = "Маршрутизатор"
+                entry["role"] = "gateway"
+            }
+            neighbors.append(entry)
+            seen.insert(key)
+        }
+        for gateway in gateways {
+            if let key = neighborKey(gateway), seen.insert(key).inserted { neighbors.append(gateway) }
+        }
+        return neighbors.map { entry in
+            var row = entry
+            guard let address = row.removeValue(forKey: "mac"),
+                  let identity = MACRegistry.identify(address, using: MACRegistry.assignments) else { return row }
+            return row.merging(identity) { _, normalized in normalized }
+        }
+    }
+
     private func readNeighbors(_ services: [[String: String]], epoch: Int, id: String) {
         probeQueue.async { [self] in
             let local = localAddresses()
-            let interfaces = Set(local.compactMap { $0["interface"] })
-            var neighbors = local + services
-            let arp = URL(fileURLWithPath: "/usr/sbin/arp")
-            let extendedARP = try? runCommand(arp, ["-anl"], timeout: 3)
-            let arpOutput = extendedARP?.status == 0 ? extendedARP?.stdout
-                : (try? runCommand(arp, ["-an"], timeout: 3))?.stdout
-            let ndp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/ndp"), ["-an"], timeout: 3)
-            let gateways = ["inet", "inet6"].flatMap { family -> [[String: String]] in
-                let routes = try? runCommand(URL(fileURLWithPath: "/usr/sbin/netstat"), ["-rn", "-f", family], timeout: 3)
-                return String(decoding: routes?.stdout ?? Data(), as: UTF8.self).split(separator: "\n").compactMap { line in
-                    let fields = line.split(whereSeparator: \.isWhitespace)
-                    guard fields.count >= 4, fields[0] == "default", interfaces.contains(String(fields[3])),
-                          let address = fields[1].split(separator: "%").first,
-                          IPv4Address(String(address)) != nil || IPv6Address(String(address)) != nil else { return nil }
-                    return ["host": String(fields[1]), "interface": String(fields[3]), "name": "Маршрутизатор",
-                            "role": "gateway", "source": "Маршрутизация"]
-                }
-            }
-            let gatewayKeys = Set(gateways.compactMap(neighborKey))
-            var seen = Set<String>()
-            for line in String(decoding: arpOutput ?? Data(), as: UTF8.self).split(separator: "\n") {
-                let fields = line.split(whereSeparator: \.isWhitespace)
-                guard fields.count >= 5 else { continue }
-                let legacy = fields[4] == "on" && fields.count >= 6 && fields[1].hasPrefix("(") && fields[1].hasSuffix(")")
-                let host = legacy ? String(fields[1].dropFirst().dropLast()) : String(fields[0])
-                let mac = String(fields[legacy ? 3 : 1])
-                let interface = String(fields[legacy ? 5 : 4])
-                guard let address = IPv4Address(host), !address.isMulticast,
-                      interfaces.contains(interface), !mac.hasPrefix("("), mac != "ff:ff:ff:ff:ff:ff" else { continue }
-                let key = host + "|" + interface
-                let gateway = gatewayKeys.contains(key)
-                guard gateway || local.contains(where: { $0["interface"] == interface && sameIPv4Subnet(address, $0) }) else { continue }
-                let reachability = !legacy && (fields[2] == "expired" || fields[3] == "expired") ? "stale" : "cached"
-                var entry = ["host": host, "interface": interface, "mac": mac, "source": "ARP", "reachability": reachability]
-                if gateway {
-                    entry["name"] = "Маршрутизатор"
-                    entry["role"] = "gateway"
-                }
-                neighbors.append(entry)
-                seen.insert(key)
-            }
-            let ndpOutput = String(decoding: ndp?.stdout ?? Data(), as: UTF8.self)
-            for line in ndpOutput.split(separator: "\n").dropFirst() {
-                let fields = line.split(whereSeparator: \.isWhitespace)
-                guard fields.count >= 5, !fields[1].hasPrefix("("), fields[1].contains(":"),
-                      fields[3] != "permanent", fields[3] != "expired", interfaces.contains(String(fields[2])),
-                      let endpoint = fields[0].split(separator: "%", maxSplits: 1).first else { continue }
-                guard let address = IPv6Address(String(endpoint)), !address.isMulticast else { continue }
-                let reachability = fields[4] == "R" ? "reachable" : "stale"
-                var entry = ["host": String(fields[0]), "interface": String(fields[2]), "mac": String(fields[1]),
-                             "source": "NDP", "reachability": reachability]
-                let key = String(fields[0]) + "|" + String(fields[2])
-                if gatewayKeys.contains(key) {
-                    entry["name"] = "Маршрутизатор"
-                    entry["role"] = "gateway"
-                }
-                neighbors.append(entry)
-                seen.insert(key)
-            }
-            for gateway in gateways {
-                if let key = neighborKey(gateway), seen.insert(key).inserted { neighbors.append(gateway) }
-            }
-            let snapshot = neighbors.map { entry in
-                var row = entry
-                guard let address = row.removeValue(forKey: "mac"),
-                      let identity = MACRegistry.identify(address, using: MACRegistry.assignments) else { return row }
-                return row.merging(identity) { _, normalized in normalized }
-            }
+            let snapshot = collectNeighbors(services, local: local)
             DispatchQueue.main.async { [self] in
                 guard epoch == networkEpoch else { return }
                 let own = Set(local.compactMap { $0["host"] })
