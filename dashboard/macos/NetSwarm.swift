@@ -535,7 +535,7 @@ func runCommand(_ executable: URL, _ arguments: [String], environment: [String: 
     let process = Process()
     process.executableURL = executable
     process.arguments = arguments
-    process.environment = environment
+    process.environment = environment ?? ProcessInfo.processInfo.environment
     process.standardInput = input ?? FileHandle.nullDevice
     process.standardOutput = output
     process.standardError = errors

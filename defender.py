@@ -92,7 +92,8 @@ def command(arguments, *, data=None, env=None, timeout=12):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if result.returncode:
         detail = result.stderr.decode("utf-8", errors="replace").strip().splitlines()
-        raise ValueError(detail[-1][:280] if detail else "Не удалось прочитать данные.")
+        reason = next((line for line in detail if line.startswith("panic:")), detail[-1] if detail else "Не удалось прочитать данные.")
+        raise ValueError(reason[:280])
     return result.stdout
 
 
