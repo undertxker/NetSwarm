@@ -189,6 +189,17 @@ h3 {font-size:15px}
 .defender-check-status {font-weight:650}
 .defender-check-status[data-status="attention"] {color:var(--danger)}
 .defender-check-status[data-status="unknown"] {color:var(--mute)}
+.defender-check-status[data-status="observed"] {color:var(--mute)}
+.defender-profile {margin:14px 0;padding:12px 14px}
+.defender-profile summary {cursor:pointer;font-weight:650}
+.defender-profile fieldset {border:0;margin:0;padding:0;min-width:0}
+.defender-profile-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:14px;margin:13px 0}
+.defender-profile-group {display:grid;align-content:start;gap:9px}
+.defender-profile-group label {margin:0}
+.defender-profile-group .form-label {display:grid;gap:4px}
+.defender-profile input:not([type="checkbox"]) {width:100%;min-width:0;padding:6px 8px;border:1px solid var(--edge);border-radius:5px;background:var(--field);color:var(--text);font:inherit}
+.defender-zone-table {font-size:13px}
+.defender-router-details {margin:18px 0}
 .lldp-sources {margin:8px 0 0;padding:0;list-style:none}
 .lldp-sources li {display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--edge);padding:7px 0}
 .editor-empty {position:absolute;inset:42% 10% auto;text-align:center;color:var(--mute);pointer-events:none}
@@ -442,14 +453,39 @@ h3 {font-size:15px}
     <div class="surface agent-toolbar defender-toolbar">
       <div class="agent-input">
         <strong>Защитный агент</strong>
-        <p class="meta">Проверь текущую сеть Mac, контейнеры Lima или файл топологии Containerlab.</p>
+        <p class="meta">Проверь текущую сеть Mac или настройки своего оборудования.</p>
       </div>
       <div class="agent-actions">
         <button type="button" class="button" id="defender-lan" data-defender="defenderLAN">Проверить локальную сеть</button>
         <button type="button" class="button" data-defender="defenderLive">Проверить Lima</button>
+        <button type="button" class="button" data-defender="defenderRouter">Открыть конфигурацию OpenWrt…</button>
         <button type="button" class="button" data-defender="defenderPick">Открыть топологию…</button>
       </div>
     </div>
+    <details class="surface defender-profile" id="defender-profile">
+      <summary>Политика защиты</summary>
+      <form id="defender-profile-form">
+        <fieldset id="defender-profile-fields" disabled>
+          <div class="defender-profile-grid">
+            <div class="defender-profile-group">
+              <h3>Входящие подключения Mac</h3>
+              <label><input type="checkbox" name="enforceTCP"> Сверять TCP-привязки с разрешёнными портами</label>
+              <label class="form-label">Разрешённые TCP-порты<input name="allowedTCP" placeholder="443, 8443" maxlength="850" disabled></label>
+              <label><input type="checkbox" name="requireStealth"> Требовать скрытый режим брандмауэра</label>
+              <label><input type="checkbox" name="restrictDownloadedApps"> Требовать отключения авторазрешений для загруженных приложений</label>
+            </div>
+            <div class="defender-profile-group">
+              <h3>Зоны OpenWrt</h3>
+              <label class="form-label">Внешние зоны<input name="external" placeholder="wan" maxlength="265" required></label>
+              <label class="form-label">Защищаемые зоны<input name="protected" placeholder="lan, management" maxlength="265" required></label>
+              <label class="form-label">Гостевые и изолированные зоны<input name="isolated" placeholder="guest, iot" maxlength="265"></label>
+            </div>
+          </div>
+          <button type="submit" class="button">Сохранить политику</button>
+        </fieldset>
+        <p class="meta" id="defender-profile-status" role="status"></p>
+      </form>
+    </details>
     <p class="meta agent-status" id="defender-status" role="status"></p>
     <div id="defender-report" hidden>
       <div class="live-heading">
@@ -463,12 +499,31 @@ h3 {font-size:15px}
       <section class="defender-criteria" id="defender-criteria" aria-labelledby="defender-criteria-title" hidden>
         <h3 id="defender-criteria-title">Параметры и критерии защиты</h3>
         <p class="meta" id="defender-criteria-summary"></p>
+        <p class="meta" id="defender-policy-summary" hidden></p>
         <div class="surface probe-table-wrap">
           <table class="probe-table defender-table" aria-label="Результаты проверки защиты">
             <thead><tr><th scope="col">Параметр</th><th scope="col">Критерий</th><th scope="col">Факт и источник</th><th scope="col">Статус</th></tr></thead>
             <tbody id="defender-checks"></tbody>
           </table>
         </div>
+      </section>
+      <section class="defender-router-details" id="defender-router-details" hidden>
+        <h3>Проверка направлений из внешних и изолированных зон</h3>
+        <div class="surface probe-table-wrap">
+          <table class="probe-table defender-table defender-zone-table" aria-label="Проверка межзонной политики">
+            <thead><tr><th scope="col">Откуда</th><th scope="col">Куда</th><th scope="col">Что найдено в файле</th><th scope="col">Статус</th></tr></thead>
+            <tbody id="defender-paths"></tbody>
+          </table>
+        </div>
+        <details id="defender-router-exceptions" hidden>
+          <summary>Разрешающие записи и публикации</summary>
+          <div class="surface probe-table-wrap">
+            <table class="probe-table defender-table defender-zone-table" aria-label="Разрешающие записи из внешних зон">
+              <thead><tr><th scope="col">Правило</th><th scope="col">Откуда</th><th scope="col">Куда</th><th scope="col">Протокол, порты и семейство IP</th></tr></thead>
+              <tbody id="defender-router-rules"></tbody>
+            </table>
+          </div>
+        </details>
       </section>
       <div class="agent-actions">
         <button type="button" class="button" data-defender="defenderApply" hidden>Применить к файлу…</button>
@@ -512,7 +567,7 @@ function nativeRequest(action, data={}) {
   const id = String(++requestNumber);
   return new Promise(resolve => {
     const timeout=action==="start" ? 170000 : action==="searchLAN" || action==="agentRun" ? 120000 : 65000;
-    const modalActions=["agentPick","agentSave","defenderPick","defenderApply","defenderRollback","defenderSave","defenderSaveHTML"];
+    const modalActions=["agentPick","agentSave","defenderPick","defenderRouter","defenderApply","defenderRollback","defenderSave","defenderSaveHTML"];
     const timer = modalActions.includes(action) ? null : setTimeout(() => {
       requests.delete(id);
       resolve({error:"Приложение не получило ответ вовремя."});
@@ -2000,51 +2055,140 @@ byId("agent-save").addEventListener("click",async()=>{
   else if (result.saved) agentStatus("Сохранён файл "+result.saved);
 });
 const defenderActions=document.querySelectorAll("[data-defender]");
+const defenderProfileForm=byId("defender-profile-form");
+let defenderProfileReady=false;
+let defenderWorking=false;
+let defenderProfileSaving=false;
 let defenderSource="";
+function refreshDefenderControls() {
+  const busy=defenderWorking || defenderProfileSaving;
+  for (const action of defenderActions) action.disabled=busy;
+  byId("defender-from-map").disabled=busy;
+  byId("defender-profile-fields").disabled=!defenderProfileReady || busy;
+  defenderProfileForm.elements.allowedTCP.disabled=!defenderProfileForm.elements.enforceTCP.checked;
+}
+function fillDefenderProfile(profile) {
+  const fields=defenderProfileForm.elements;
+  for (const key of ["enforceTCP","requireStealth","restrictDownloadedApps"]) fields[key].checked=profile[key];
+  fields.allowedTCP.value=profile.allowedTCP.join(", ");
+  for (const key of ["external","protected","isolated"]) fields[key].value=profile.zones[key].join(", ");
+  defenderProfileReady=true;
+  refreshDefenderControls();
+}
+async function loadDefenderProfile() {
+  if (defenderProfileReady) return;
+  const result=await nativeRequest("defenderProfile");
+  if (result.profile) fillDefenderProfile(result.profile);
+  if (result.error) byId("defender-profile-status").textContent=result.error;
+}
+defenderProfileForm.elements.enforceTCP.addEventListener("change",refreshDefenderControls);
+defenderProfileForm.addEventListener("submit",async event=>{
+  event.preventDefault();
+  if (!defenderProfileReady || defenderWorking || defenderProfileSaving) return;
+  const fields=defenderProfileForm.elements;
+  const split=key=>fields[key].value.trim().split(/[\s,]+/).filter(Boolean);
+  const profile={enforceTCP:fields.enforceTCP.checked,requireStealth:fields.requireStealth.checked,
+    restrictDownloadedApps:fields.restrictDownloadedApps.checked,
+    allowedTCP:split("allowedTCP").map(value=>/^[0-9]{1,5}$/.test(value) ? Number(value) : -1),
+    zones:{external:split("external"),protected:split("protected"),isolated:split("isolated")}};
+  defenderProfileSaving=true;
+  refreshDefenderControls();
+  try {
+    const result=await nativeRequest("defenderSaveProfile",{profile});
+    if (result.profileSaved) {
+      fillDefenderProfile(result.profile);
+      defenderSource="";
+      byId("defender-report").hidden=true;
+      defenderStatus("");
+    }
+    byId("defender-profile-status").textContent=result.error || "Политика сохранена. Запусти проверку заново.";
+  } finally {
+    defenderProfileSaving=false;
+    refreshDefenderControls();
+  }
+});
 function defenderStatus(message, failed=false) {
   const status=byId("defender-status");
   status.textContent=message;
   status.classList.toggle("failed",failed);
 }
-const defenderCheckLabels={pass:"Соответствует",attention:"Требует внимания",unknown:"Недостаточно данных"};
+const defenderCheckLabels={pass:"Соответствует",attention:"Требует внимания",unknown:"Недостаточно данных",observed:"Наблюдение"};
+function defenderStatusCell(status) {
+  const result=document.createElement("td");
+  result.className="defender-check-status";
+  result.dataset.status=status;
+  result.textContent=defenderCheckLabels[status];
+  return result;
+}
+function defenderTextCells(values) {
+  return values.map(value=>{
+    const cell=document.createElement("td");
+    cell.textContent=value;
+    return cell;
+  });
+}
 function showDefenderChecks(report) {
   const checks=report.checks ?? [];
   byId("defender-criteria").hidden=checks.length===0;
-  const totals={pass:0,attention:0,unknown:0};
+  const totals={pass:0,attention:0,unknown:0,observed:0};
   byId("defender-checks").replaceChildren(...checks.map(check=>{
     const row=document.createElement("tr");
     const status=Object.prototype.hasOwnProperty.call(defenderCheckLabels,check.status) ? check.status : "unknown";
     const name=document.createElement("th");
     name.scope="row";
     name.textContent=check.title;
-    const expected=document.createElement("td"), actual=document.createElement("td"), result=document.createElement("td");
-    expected.textContent=check.expected;
-    actual.textContent=check.actual;
+    const [expected,actual]=defenderTextCells([check.expected,check.actual]);
     const source=document.createElement("small");
     source.textContent=check.evidence;
     actual.append(source);
-    result.className="defender-check-status";
-    result.dataset.status=status;
-    result.textContent=defenderCheckLabels[status];
     totals[status]++;
-    row.append(name,expected,actual,result);
+    row.append(name,expected,actual,defenderStatusCell(status));
     return row;
   }));
   const checkedAt=report.checkedAt ? new Date(report.checkedAt).toLocaleString("ru-RU") : "";
-  byId("defender-criteria-summary").textContent=[checkedAt,`Критерии v${report.criteriaVersion}`,
-    `Соответствует: ${totals.pass}`,`Требует внимания: ${totals.attention}`,`Недостаточно данных: ${totals.unknown}`].filter(Boolean).join(" · ");
+  const resultCounts=Object.entries(totals).filter(([status,count])=>status!=="observed" || count).map(([status,count])=>`${defenderCheckLabels[status]}: ${count}`);
+  byId("defender-criteria-summary").textContent=[checkedAt,`Критерии v${report.criteriaVersion}`,...resultCounts].filter(Boolean).join(" · ");
+  const policy=byId("defender-policy-summary");
+  const zones=report.policyZones, mac=report.policyMac;
+  const items=zones ? [`Внешние — ${zones.external.join(", ")}`,`защищаемые — ${zones.protected.join(", ")}`,
+    zones.isolated.length ? `изолированные — ${zones.isolated.join(", ")}` : "изолированные не заданы"]
+    : mac ? [mac.enforceTCP ? `Разрешённые порты — ${mac.allowedTCP.join(", ") || "пустой список"}` : "Привязки TCP проверяются без заданного списка",
+      mac.requireStealth ? "скрытый режим требуется" : "скрытый режим наблюдается",
+      mac.restrictDownloadedApps ? "авторазрешения загруженных приложений ограничены политикой" : "авторазрешения наблюдаются"] : [];
+  policy.hidden=!items.length;
+  policy.textContent=items.join(" · ");
+}
+function showDefenderRouter(report) {
+  const paths=report.paths ?? [], rules=report.exceptions ?? [];
+  byId("defender-router-details").hidden=!paths.length;
+  byId("defender-router-exceptions").hidden=!rules.length;
+  byId("defender-paths").replaceChildren(...paths.map(item=>{
+    const row=document.createElement("tr");
+    row.append(...defenderTextCells([item.source,item.destination,item.actual]),defenderStatusCell(item.status));
+    return row;
+  }));
+  byId("defender-router-rules").replaceChildren(...rules.map(item=>{
+    const row=document.createElement("tr");
+    const label=item.name ? `${item.name} · ${item.evidence}` : item.evidence;
+    const source=[item.source,item.sourceIPs].filter(Boolean).join(" · ");
+    row.append(...defenderTextCells([label,source,item.destination,`${item.protocol} · ${item.ports} · ${item.family}`]));
+    return row;
+  }));
 }
 function showDefenderReport(report) {
   defenderSource=report.source;
   byId("defender-report").hidden=false;
   byId("defender-title").textContent=report.name;
   showDefenderChecks(report);
+  showDefenderRouter(report);
   const coverage=byId("defender-coverage");
   const peerDetails=byId("defender-peers");
   const isLAN=report.source==="lan";
   if (isLAN) {
     const firewall={on:"включён",off:"выключен",unknown:"состояние не удалось прочитать"};
     coverage.textContent=`Наблюдаемых адресов: ${report.count} · ${report.interfaces.join(", ")} · Брандмауэр Mac ${firewall[report.firewall]}`;
+  } else if (report.source==="router") {
+    coverage.textContent=`OpenWrt · зон в файле: ${report.count} · анализ UCI`;
   } else {
     coverage.textContent=report.source==="live"
       ? `Проверено работающих контейнеров: ${report.count} · Docker ${report.docker}`
@@ -2059,6 +2203,7 @@ function showDefenderReport(report) {
   }));
   const fixes=report.findings.filter(item=>item.fix).length;
   const detail=[];
+  if (report.source==="router") detail.push("Результаты относятся к указанным секциям файла. Фактический доступ зависит от действующих правил, интерфейсов и маршрутов.");
   if (isLAN) detail.push("Проверены настройки Mac, сохранённые способы управления и объявления Bonjour. Для проверки внутренних настроек роутера и других устройств нужен доступ к их конфигурации.");
   if (isLAN && !report.tcpAvailable) detail.push("Таблица TCP Mac недоступна.");
   const changes=report.event?.changes ?? [];
@@ -2119,14 +2264,16 @@ function defenderReportHTML() {
   report.head.prepend(charset,viewport,style);
   const content=byId("defender-report").cloneNode(true);
   content.querySelectorAll(".agent-actions").forEach(node=>node.remove());
+  content.querySelectorAll("details:not([hidden])").forEach(node=>{node.open=true;});
   const title=report.createElement("h1");
   title.textContent="Отчёт NetSwarm о защите сети";
   report.body.append(title,content);
   return "<!doctype html>\n"+report.documentElement.outerHTML;
 }
 async function requestDefender(action) {
-  for (const control of defenderActions) control.disabled=true;
-  byId("defender-from-map").disabled=true;
+  if (defenderWorking || defenderProfileSaving) return;
+  defenderWorking=true;
+  refreshDefenderControls();
   defenderStatus(action==="defenderPriority" ? "Qwen расставляет приоритеты…" : "Запрос защитному агенту…");
   try {
     const payload=action==="defenderSaveHTML" ? {html:defenderReportHTML()} : {};
@@ -2137,8 +2284,8 @@ async function requestDefender(action) {
     else if (action==="defenderFirewall") defenderStatus("После изменения настроек нажми «Перепроверить».");
     else defenderStatus("");
   } finally {
-    for (const control of defenderActions) control.disabled=false;
-    byId("defender-from-map").disabled=false;
+    defenderWorking=false;
+    refreshDefenderControls();
   }
 }
 for (const button of defenderActions) button.addEventListener("click",()=>requestDefender(button.dataset.defender));
@@ -2181,6 +2328,7 @@ for (const button of document.querySelectorAll("[data-agent-view]")) {
       byId("agent-"+other.dataset.agentView).hidden=other!==button;
     }
     if (view==="duel") loadDuelMatch();
+    if (view==="defender") loadDefenderProfile();
   });
 }
 for (const button of document.querySelectorAll("[data-mode]")) {

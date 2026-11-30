@@ -14,7 +14,7 @@ fi
 mkdir -p "$contents/MacOS" "$contents/Resources"
 
 swiftc -target "$(uname -m)-apple-macos12.0" -O "$dashboard/macos/NetSwarm.swift" -o "$contents/MacOS/NetSwarm"
-cp "$dashboard/index.html" "$dashboard/lab_bridge.py" "$dashboard/agent_bridge.py" "$project/agents.py" "$project/defender.py" "$project/probe.py" "$contents/Resources/"
+cp "$dashboard/index.html" "$dashboard/lab_bridge.py" "$dashboard/agent_bridge.py" "$project/agents.py" "$project/defender.py" "$project/openwrt_audit.py" "$project/probe.py" "$contents/Resources/"
 example="$project/results/demo.6YKAiAos"
 mkdir -p "$contents/Resources/agent-example"
 cp "$example/probes.jsonl" "$example/route-before.txt" "$example/route-backup.txt" "$example/route-after.txt" \

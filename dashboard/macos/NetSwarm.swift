@@ -84,6 +84,43 @@ struct OperationError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+struct ProtectionProfile: Codable {
+    struct Zones: Codable {
+        var external = ["wan"]
+        var protected = ["lan"]
+        var isolated: [String] = []
+    }
+
+    static let storageKey = "netSwarmProtectionProfile"
+    var enforceTCP = false
+    var allowedTCP: [Int] = []
+    var requireStealth = false
+    var restrictDownloadedApps = false
+    var zones = Zones()
+
+    func validated() throws -> ProtectionProfile {
+        guard allowedTCP.count <= 128, allowedTCP.allSatisfy({ (1...65535).contains($0) }) else {
+            throw OperationError("Укажи до 128 TCP-портов в диапазоне от 1 до 65535.")
+        }
+        let groups = [zones.external, zones.protected, zones.isolated]
+        let names = groups.flatMap { $0 }
+        guard !zones.external.isEmpty, !zones.protected.isEmpty, groups.allSatisfy({ $0.count <= 8 }),
+              names.allSatisfy({ $0.range(of: #"^[A-Za-z0-9_][A-Za-z0-9_-]{0,31}$"#, options: .regularExpression) != nil }),
+              Set(names).count == names.count else {
+            throw OperationError("Задай до восьми уникальных имён на группу. Внешние и защищаемые зоны обязательны.")
+        }
+        var normalized = self
+        normalized.allowedTCP = Set(allowedTCP).sorted()
+        return normalized
+    }
+
+    static func load() -> ProtectionProfile {
+        guard let data = UserDefaults.standard.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode(Self.self, from: data), let profile = try? decoded.validated() else { return Self() }
+        return profile
+    }
+}
+
 struct LANProbeTarget {
     let host: String
     let interface: String
@@ -543,6 +580,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private var defenderFile: URL?
     private var defenderReport: [String: Any]?
     private var defenderBusy = false
+    private var protectionProfile = ProtectionProfile.load()
     private var window: NSWindow!
     private var web: WKWebView!
     private var dashboard: URL!
@@ -644,7 +682,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["devices": try encodedDevices(devices)])
         case "agentSetup":
             reply(id, agentSetup())
-        case "defenderLAN", "defenderFirewall", "defenderLive", "defenderPick", "defenderRefresh", "defenderApply", "defenderRollback", "defenderPriority", "defenderSave", "defenderSaveHTML":
+        case "defenderProfile":
+            try handleDefender(action, data: data, id: id)
+        case "defenderLAN", "defenderFirewall", "defenderLive", "defenderPick", "defenderRouter", "defenderSaveProfile",
+             "defenderRefresh", "defenderApply", "defenderRollback", "defenderPriority", "defenderSave", "defenderSaveHTML":
             guard !defenderBusy else { throw OperationError("Защитный агент уже обрабатывает запрос.") }
             try handleDefender(action, data: data, id: id)
         case "duelReplay":
@@ -883,6 +924,20 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
 
     private func handleDefender(_ action: String, data: [String: Any], id: String) throws {
         switch action {
+        case "defenderProfile", "defenderSaveProfile":
+            let saving = action == "defenderSaveProfile"
+            if saving {
+                guard let fields = data["profile"] as? [String: Any],
+                      let decoded = try? JSONDecoder().decode(ProtectionProfile.self, from: JSONSerialization.data(withJSONObject: fields)) else {
+                    throw OperationError("Проверь параметры профиля защиты.")
+                }
+                let profile = try decoded.validated()
+                UserDefaults.standard.set(try JSONEncoder().encode(profile), forKey: ProtectionProfile.storageKey)
+                protectionProfile = profile
+                defenderReport = nil
+            }
+            let profile = try JSONSerialization.jsonObject(with: JSONEncoder().encode(protectionProfile))
+            reply(id, ["profile": profile, "profileSaved": saving])
         case "defenderLAN":
             runLANDefender(id: id)
         case "defenderFirewall":
@@ -899,22 +954,29 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 throw OperationError("Открой «Брандмауэр» в настройках macOS.")
             }
             reply(id, ["ok": true])
-        case "defenderPick":
+        case "defenderPick", "defenderRouter":
+            let router = action == "defenderRouter"
             let panel = NSOpenPanel()
-            panel.message = "Выбери файл топологии Containerlab."
-            panel.allowedContentTypes = ["yml", "yaml"].compactMap { UTType(filenameExtension: $0) } + [.json]
+            panel.message = router ? "Выбери выгрузку настроек OpenWrt firewall в формате UCI." : "Выбери файл топологии Containerlab."
+            if !router { panel.allowedContentTypes = ["yml", "yaml"].compactMap { UTType(filenameExtension: $0) } + [.json] }
             panel.directoryURL = defenderFile?.deletingLastPathComponent()
             defenderBusy = true
             panel.beginSheetModal(for: window) { [weak self] response in
                 guard let self else { return }
                 defenderBusy = false
                 guard response == .OK, let source = panel.url else { reply(id, ["cancelled": true]); return }
-                runDefender(["audit", source.path], id: id, source: source)
+                if router {
+                    runRouterDefender(source, id: id)
+                } else {
+                    runDefender(["audit", source.path], id: id, source: source)
+                }
             }
         case "defenderLive", "defenderRefresh":
             let source = action == "defenderRefresh" ? defenderReport?["source"] as? String : nil
             if source == "lan" {
                 runLANDefender(id: id)
+            } else if source == "router", let file = defenderFile {
+                runRouterDefender(file, id: id)
             } else if source == "file", let file = defenderFile {
                 runDefender(["audit", file.path], id: id, source: file)
             } else {
@@ -981,6 +1043,15 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         }
     }
 
+    private func runRouterDefender(_ source: URL, id: String) {
+        do {
+            let zones = String(decoding: try JSONEncoder().encode(protectionProfile.zones), as: UTF8.self)
+            runDefender(["router", source.path, zones], id: id, source: source)
+        } catch {
+            reply(id, ["error": "Не удалось прочитать группы зон защиты."])
+        }
+    }
+
     private func runDefender(_ arguments: [String], id: String, source: URL? = nil) {
         guard let script = Bundle.main.url(forResource: "defender", withExtension: "py") else {
             reply(id, ["error": "Защитный агент отсутствует в NetSwarm.app."])
@@ -1030,6 +1101,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         let browseDelay: TimeInterval = discovery == nil ? 1.5 : 0
         let webDevices = devices.filter { $0.web == "http" || $0.web == "https" }
         let snmpVersions = lldpSources.mapValues(\.version)
+        let profile = protectionProfile
         defenderBusy = true
         DispatchQueue.main.asyncAfter(deadline: .now() + browseDelay) { [self] in
             guard epoch == networkEpoch else {
@@ -1041,7 +1113,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             probeQueue.async { [self] in
                 let local = localAddresses()
                 let neighbors = collectNeighbors(services, local: local)
-                let report = lanProtectionReport(local: local, neighbors: neighbors, webDevices: webDevices, snmpVersions: snmpVersions)
+                let report = lanProtectionReport(local: local, neighbors: neighbors, webDevices: webDevices,
+                                                 snmpVersions: snmpVersions, profile: profile)
                 DispatchQueue.main.async { [self] in
                     defenderBusy = false
                     guard epoch == networkEpoch else {
@@ -1061,7 +1134,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     }
 
     private func lanProtectionReport(local: [[String: String]], neighbors: [[String: String]],
-                                     webDevices: [Device], snmpVersions: [String: String]) -> [String: Any] {
+                                     webDevices: [Device], snmpVersions: [String: String], profile: ProtectionProfile) -> [String: Any] {
         let interfaces = Set(local.compactMap { $0["interface"] }).sorted()
         let macHosts = Set(local.compactMap { $0["host"] })
         var seen = Set<String>()
@@ -1083,13 +1156,26 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             checks.append(["id": id, "title": title, "expected": expected, "actual": actual, "status": status, "evidence": evidence])
         }
 
-        let firewall = try? runCommand(URL(fileURLWithPath: "/usr/libexec/ApplicationFirewall/socketfilterfw"),
-                                       ["--getglobalstate"], timeout: 4)
-        let firewallOutput = String(decoding: firewall?.stdout ?? Data(), as: UTF8.self)
+        func firewallOutput(_ option: String) -> String {
+            guard let result = try? runCommand(URL(fileURLWithPath: "/usr/libexec/ApplicationFirewall/socketfilterfw"),
+                                               [option], timeout: 3), result.status == 0 else { return "" }
+            return String(decoding: result.stdout, as: UTF8.self).lowercased()
+        }
+        func firewallFlag(_ line: String) -> Bool? {
+            switch line.split(whereSeparator: \.isWhitespace).last?.trimmingCharacters(in: .punctuationCharacters) {
+            case "on", "enabled": return true
+            case "off", "disabled": return false
+            default: return nil
+            }
+        }
+        func flagDescription(_ value: Bool?) -> String {
+            guard let value else { return "Нет данных" }
+            return value ? "Включено" : "Выключено"
+        }
         let firewallState: String
-        switch (firewall?.status, firewallOutput) {
-        case (0, let output) where output.contains("(State = 0)"): firewallState = "off"
-        case (0, let output) where ["(State = 1)", "(State = 2)"].contains(where: output.contains): firewallState = "on"
+        switch firewallOutput("--getglobalstate") {
+        case let output where output.contains("(state = 0)"): firewallState = "off"
+        case let output where ["(state = 1)", "(state = 2)"].contains(where: output.contains): firewallState = "on"
         default: firewallState = "unknown"
         }
         let firewallValues = ["on": "Включён", "off": "Выключен (0)", "unknown": "Состояние не получено"]
@@ -1101,27 +1187,70 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 "Открой настройки брандмауэра, включи его и нажми «Перепроверить». Проверь доступ к нужным сервисам.", level: "high")
         }
 
+        let stealth = firewallFlag(firewallOutput("--getstealthmode"))
+        let stealthResult: String
+        if stealth == nil || (profile.requireStealth && firewallState == "unknown") {
+            stealthResult = "unknown"
+        } else if profile.requireStealth {
+            stealthResult = stealth == true && firewallState == "on" ? "pass" : "attention"
+        } else {
+            stealthResult = "observed"
+        }
+        let stealthActual = flagDescription(stealth) + (firewallState == "off" ? " · Брандмауэр выключен" : "")
+        check("mac_stealth", "Скрытый режим Mac", profile.requireStealth ? "Скрытый режим и брандмауэр включены." : "Профиль фиксирует состояние режима.",
+              stealthActual, stealthResult, "Настройка stealth mode в Application Firewall")
+        if stealthResult == "attention" {
+            add("Этот Mac", "mac_stealth", "Скрытый режим не соответствует профилю", stealthActual,
+                "Сверь профиль и включи скрытый режим в настройках брандмауэра, если он нужен в этой сети.")
+        }
+
+        let signed = firewallOutput("--getallowsigned").split(separator: "\n").map(String.init)
+        let builtInApps = signed.first(where: { $0.contains("built-in") }).flatMap(firewallFlag)
+        let downloadedApps = signed.first(where: { $0.contains("downloaded") }).flatMap(firewallFlag)
+        let appResult = downloadedApps == nil ? "unknown" : profile.restrictDownloadedApps ? (downloadedApps == false ? "pass" : "attention") : "observed"
+        let appActual = "Встроенные — \(flagDescription(builtInApps)) · загруженные — \(flagDescription(downloadedApps))"
+        check("mac_signed_apps", "Автоматические исключения для приложений",
+              profile.restrictDownloadedApps ? "Автоматическое разрешение для загруженных подписанных приложений отключено." : "Профиль фиксирует состояние исключений.",
+              appActual, appResult, "Системные настройки Application Firewall. Индивидуальные разрешения приложений проверяются отдельно.")
+        if appResult == "attention" {
+            add("Этот Mac", "mac_signed_apps", "Профиль ограничивает автоматические исключения", appActual,
+                "Сверь настройки автоматических разрешений и явные исключения для нужных приложений.")
+        }
+
+        let blockAll = firewallFlag(firewallOutput("--getblockall"))
+        check("mac_block_all", "Блокировка всех входящих подключений", "Критерий зависит от назначения Mac. Профиль фиксирует состояние.",
+              flagDescription(blockAll), blockAll == nil ? "unknown" : "observed", "Настройка block all в Application Firewall")
+
         let tcp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/netstat"), ["-an", "-p", "tcp"], timeout: 4)
         let tcpOutput = String(decoding: tcp?.stdout ?? Data(), as: UTF8.self)
         let tcpAvailable = tcp?.status == 0 && tcpOutput.contains("Local Address")
-        let listeners = tcpOutput.split(separator: "\n").compactMap { line -> String? in
+        let listeners = tcpOutput.split(separator: "\n").compactMap { line -> (port: Int, label: String)? in
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard fields.count >= 6, ["tcp4", "tcp6", "tcp46"].contains(fields[0]), fields[5] == "LISTEN",
                   let separator = fields[3].lastIndex(of: "."), let port = UInt16(fields[3][fields[3].index(after: separator)...]) else { return nil }
             let address = String(fields[3][..<separator])
-            if address == "*" { return "\(fields[0]) *:\(port)" }
+            if address == "*" { return (Int(port), "\(fields[0]) *:\(port)") }
             guard ["0.0.0.0", "::"].contains(address) || macHosts.contains(address) else { return nil }
-            return "\(fields[0]) [\(address)]:\(port)"
+            return (Int(port), "\(fields[0]) [\(address)]:\(port)")
         }
-        let visibleListeners = Set(listeners).sorted()
-        let tcpStatus = tcpAvailable ? (visibleListeners.isEmpty ? "pass" : "attention") : "unknown"
-        let tcpActual = tcpAvailable ? "Привязок к сетевым адресам: \(visibleListeners.count)" : "Таблица TCP недоступна"
+        let visibleListeners = Set(listeners.map(\.label)).sorted()
+        let unexpected = Set(listeners.map(\.port)).subtracting(profile.allowedTCP).sorted()
+        let list = profile.allowedTCP.isEmpty ? "пуст" : profile.allowedTCP.map(String.init).joined(separator: ", ")
+        let tcpExpected = profile.enforceTCP ? "Сетевые TCP-привязки входят в разрешённый список. Список \(list)."
+            : "Каждая сетевая привязка должна быть нужна. Локальным службам достаточно loopback."
+        let tcpNeedsReview = profile.enforceTCP ? !unexpected.isEmpty : !visibleListeners.isEmpty
+        let tcpStatus = tcpAvailable ? (tcpNeedsReview ? "attention" : "pass") : "unknown"
+        var tcpActual = tcpAvailable ? "Привязок к сетевым адресам: \(visibleListeners.count)" : "Таблица TCP недоступна"
+        if tcpAvailable && profile.enforceTCP {
+            tcpActual += " · Вне списка: " + (unexpected.isEmpty ? "0" : unexpected.map(String.init).joined(separator: ", "))
+        }
         check("mac_listeners", "TCP-службы на сетевых адресах Mac",
-              "Каждая сетевая привязка должна быть нужна. Локальным службам достаточно loopback.", tcpActual, tcpStatus,
+              tcpExpected, tcpActual, tcpStatus,
               "Таблица TCP LISTEN на Mac. Доступ с других устройств проверяется отдельно.")
-        if tcpAvailable && !visibleListeners.isEmpty {
-            add("Этот Mac", "mac_listeners", "TCP-службы слушают сетевые интерфейсы",
-                visibleListeners.joined(separator: " · "),
+        if tcpStatus == "attention" {
+            let affected = profile.enforceTCP ? listeners.filter { unexpected.contains($0.port) }.map(\.label) : visibleListeners
+            add("Этот Mac", "mac_listeners", profile.enforceTCP ? "TCP-привязки вне разрешённого списка" : "TCP-службы слушают сетевые интерфейсы",
+                Set(affected).sorted().joined(separator: " · "),
                 "Проверь, какие службы нужны другим устройствам. Фактический доступ также зависит от брандмауэра.")
         }
         let inScopeWeb = webDevices.filter { here($0.host) }
@@ -1162,7 +1291,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
 
         return ["source": "lan", "name": "Локальная сеть Mac", "count": peers.count, "interfaces": interfaces,
                 "firewall": firewallState, "tcpAvailable": tcpAvailable, "findings": findings,
-                "criteriaVersion": 1, "checks": checks,
+                "criteriaVersion": 2, "checks": checks,
+                "policyMac": ["enforceTCP": profile.enforceTCP, "allowedTCP": profile.allowedTCP,
+                              "requireStealth": profile.requireStealth, "restrictDownloadedApps": profile.restrictDownloadedApps],
                 "peers": peers.map { row in row.filter { ["host", "interface", "name", "source", "role", "reachability"].contains($0.key) } },
                 "checkedAt": ISO8601DateFormatter().string(from: Date())]
     }

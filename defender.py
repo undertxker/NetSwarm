@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 
+from openwrt_audit import audit_firewall
 
 MAX_CONFIG = 1024 * 1024
 PORT = re.compile(r"(?:(?P<ip>\[[0-9a-fA-F:]+\]|[0-9]+(?:\.[0-9]+){3}):)?(?:(?P<host>[0-9]{0,5}):)?"
@@ -24,7 +25,11 @@ RULE_NAMES = {"published_port": "Публикация портов", "unresolved
               "host_network": "Сеть хоста", "host_pid": "Процессы хоста", "privileged": "Привилегии контейнера",
               "host_mount": "Критичные монтирования", "mac_firewall": "Брандмауэр macOS",
               "mac_listeners": "Службы Mac на сетевых интерфейсах", "cleartext_http": "Настройки HTTP",
-              "cleartext_snmp": "Настройки SNMPv2c", "announced_http": "Объявленные HTTP-службы"}
+              "cleartext_snmp": "Настройки SNMPv2c", "announced_http": "Объявленные HTTP-службы",
+              "mac_stealth": "Скрытый режим брандмауэра Mac", "mac_signed_apps": "Исключения для подписанных приложений Mac",
+              "router_default_input": "Входящая политика роутера", "router_default_forward": "Межзонная пересылка роутера",
+              "router_wan_input": "Внешний доступ к роутеру", "router_wan_allow": "Исключения для внешнего входа",
+              "router_dnat": "Публикации DNAT", "router_isolation": "Изоляция сегментов"}
 DOCKER_FIELDS = ('{"name":{{json .Name}},"lab":{{json (index .Config.Labels "containerlab")}},'
                  '"running":{{json .State.Running}},"privileged":{{json .HostConfig.Privileged}},'
                  '"network":{{json .HostConfig.NetworkMode}},"pid":{{json .HostConfig.PidMode}},'
@@ -373,12 +378,19 @@ def main():
     live = commands.add_parser("live")
     live.add_argument("lima")
     live.add_argument("home")
+    router = commands.add_parser("router")
+    router.add_argument("path", type=Path)
+    router.add_argument("policy_zones")
     explain = commands.add_parser("explain")
     explain.add_argument("summary")
     args = parser.parse_args()
     try:
         if args.action == "live":
             report = live_report(args.lima, args.home)
+        elif args.action == "router":
+            values, _ = read_file(args.path)
+            report = {"source": "router", "name": args.path.name, "criteriaVersion": 1,
+                      **audit_firewall(values, json.loads(args.policy_zones))}
         elif args.action == "explain":
             report = model_priority(json.loads(args.summary))
         else:
