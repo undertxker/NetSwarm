@@ -458,6 +458,7 @@ h3 {font-size:15px}
       <div class="agent-actions">
         <button type="button" class="button" id="defender-lan" data-defender="defenderLAN">Проверить локальную сеть</button>
         <button type="button" class="button" data-defender="defenderLive">Проверить Lima</button>
+        <button type="button" class="button" data-defender="defenderTransit">Проверить передачу данных в Lima</button>
         <button type="button" class="button" data-defender="defenderRouter">Открыть конфигурацию OpenWrt…</button>
         <button type="button" class="button" data-defender="defenderPick">Открыть топологию…</button>
       </div>
@@ -485,6 +486,15 @@ h3 {font-size:15px}
         </fieldset>
         <p class="meta" id="defender-profile-status" role="status"></p>
       </form>
+    </details>
+    <details class="surface defender-profile" id="defender-data-path">
+      <summary>Где данные становятся уязвимы</summary>
+      <ul class="agent-issues">
+        <li>До отправки и после расшифровки доступ зависит от защиты приложения, устройства и хранилищ.</li>
+        <li>По HTTP данные идут без криптографической защиты транспорта. По TLS клиент проверяет подлинность своей конечной точки и целостность канала.</li>
+        <li>При завершении TLS на прокси данные расшифровываются. Защита участка от прокси до приложения проверяется отдельно.</li>
+        <li>Шифрование канала и защита от повтора операции решают разные задачи. Для чувствительных сообщений можно отдельно проверять подпись или MAC и одноразовый идентификатор.</li>
+      </ul>
     </details>
     <p class="meta agent-status" id="defender-status" role="status"></p>
     <div id="defender-report" hidden>
@@ -2189,6 +2199,8 @@ function showDefenderReport(report) {
     coverage.textContent=`Наблюдаемых адресов: ${report.count} · ${report.interfaces.join(", ")} · Брандмауэр Mac ${firewall[report.firewall]}`;
   } else if (report.source==="router") {
     coverage.textContent=`OpenWrt · зон в файле: ${report.count} · анализ UCI`;
+  } else if (report.source==="transit") {
+    coverage.textContent="Временный стенд Lima · IPv4 и IPv6 · HTTP, TLS и локальные образцы";
   } else {
     coverage.textContent=report.source==="live"
       ? `Проверено работающих контейнеров: ${report.count} · Docker ${report.docker}`
@@ -2203,6 +2215,7 @@ function showDefenderReport(report) {
   }));
   const fixes=report.findings.filter(item=>item.fix).length;
   const detail=[];
+  if (report.source==="transit") detail.push("Выводы относятся к отдельной тестовой сети. Для рабочей сети проверяют каждый участок от клиента до приложения, включая точки расшифровки.");
   if (report.source==="router") detail.push("Результаты относятся к указанным секциям файла. Фактический доступ зависит от действующих правил, интерфейсов и маршрутов.");
   if (isLAN) detail.push("Проверены настройки Mac, сохранённые способы управления и объявления Bonjour. Для проверки внутренних настроек роутера и других устройств нужен доступ к их конфигурации.");
   if (isLAN && !report.tcpAvailable) detail.push("Таблица TCP Mac недоступна.");
@@ -2274,7 +2287,8 @@ async function requestDefender(action) {
   if (defenderWorking || defenderProfileSaving) return;
   defenderWorking=true;
   refreshDefenderControls();
-  defenderStatus(action==="defenderPriority" ? "Qwen расставляет приоритеты…" : "Запрос защитному агенту…");
+  defenderStatus(action==="defenderPriority" ? "Qwen расставляет приоритеты…" : action==="defenderTransit" ?
+    "Проверяю контрольные запросы, фильтрацию и сертификаты в Lima…" : "Запрос защитному агенту…");
   try {
     const payload=action==="defenderSaveHTML" ? {html:defenderReportHTML()} : {};
     const result=await nativeRequest(action,payload);

@@ -16,8 +16,11 @@ import sys
 import tempfile
 
 from openwrt_audit import audit_firewall
+from transit_lab import isolation_status
 
 MAX_CONFIG = 1024 * 1024
+SELF_SIGNED_CERTIFICATE = 18  # OpenSSL X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
+HOSTNAME_MISMATCH = 62        # OpenSSL X509_V_ERR_HOSTNAME_MISMATCH
 PORT = re.compile(r"(?:(?P<ip>\[[0-9a-fA-F:]+\]|[0-9]+(?:\.[0-9]+){3}):)?(?:(?P<host>[0-9]{0,5}):)?"
                   r"(?P<target>[0-9]{1,5})(?P<protocol>/(?:tcp|udp|sctp))?\Z")
 LABS = {"netswarm", "nsagents"}
@@ -29,7 +32,10 @@ RULE_NAMES = {"published_port": "Публикация портов", "unresolved
               "mac_stealth": "Скрытый режим брандмауэра Mac", "mac_signed_apps": "Исключения для подписанных приложений Mac",
               "router_default_input": "Входящая политика роутера", "router_default_forward": "Межзонная пересылка роутера",
               "router_wan_input": "Внешний доступ к роутеру", "router_wan_allow": "Исключения для внешнего входа",
-              "router_dnat": "Публикации DNAT", "router_isolation": "Изоляция сегментов"}
+              "router_dnat": "Публикации DNAT", "router_isolation": "Изоляция сегментов",
+              "transit_ipv4": "Изоляция IPv4", "transit_ipv6": "Изоляция IPv6",
+              "transit_certificate": "Подлинность TLS-сервиса", "transit_integrity": "Целостность сообщения",
+              "transit_replay": "Защита от повтора"}
 DOCKER_FIELDS = ('{"name":{{json .Name}},"lab":{{json (index .Config.Labels "containerlab")}},'
                  '"running":{{json .State.Running}},"privileged":{{json .HostConfig.Privileged}},'
                  '"network":{{json .HostConfig.NetworkMode}},"pid":{{json .HostConfig.PidMode}},'
@@ -330,6 +336,72 @@ def live_report(lima, home):
             "criteriaVersion": 1, "checks": container_checks(findings, count, port_count, live=True)}
 
 
+def transit_report(lima, home):
+    script = Path(__file__).with_name("transit_lab.py").read_bytes()
+    args = [lima, "shell", "--tty=false", "--workdir", "/tmp", "netswarm", "sudo", "-n",
+            "/usr/bin/timeout", "--signal=TERM", "--kill-after=7s", "32s", "/usr/bin/python3", "-B", "-"]
+    trial = json.loads(command(args, data=script, env={**os.environ, "LIMA_HOME": home}, timeout=43))
+    samples = trial["samples"]
+    if [sample["family"] for sample in samples] != [4, 6]:
+        raise ValueError("Прогон должен содержать отдельные результаты IPv4 и IPv6.")
+    checks, findings = [], []
+    outcomes = {"success": "ответ получен", "timeout": "тайм-аут", "certificate_rejected": "сертификат отклонён",
+                "unexpected_response": "ответ отличается от контрольного", "connection_error": "ошибка соединения"}
+
+    def check(rule, title, expected, actual, status, evidence):
+        checks.append(dict(id=rule, title=title, expected=expected, actual=actual, status=status, evidence=evidence))
+        if status == "attention":
+            findings.append(finding("Пробный стенд Lima", rule, title, actual,
+                                    "Сверь ожидаемое поведение с показаниями прогона."))
+
+    for sample in samples:
+        family = sample["family"]
+        admin = sample["adminBefore"]["outcome"]
+        guest_http = sample["guestHTTP"]["outcome"]
+        guest_https = sample["guestHTTPS"]["outcome"]
+        after = sample["adminAfter"]["outcome"]
+        delta = sample["denyCounterAfter"] - sample["denyCounterBefore"]
+        status = isolation_status(admin, guest_http, guest_https, after, delta)
+        actual = (f"HTTPS из гостевой зоны — {outcomes[guest_https]}. Счётчик блокировки +{delta}. "
+                  f"HTTP из гостевой зоны — {outcomes[guest_http]}. "
+                  f"HTTPS из зоны управления до и после — {outcomes[admin]}, {outcomes[after]}.")
+        check(f"transit_ipv{family}", f"Изоляция защищённой службы по IPv{family}",
+              "Гостевой HTTPS заблокирован, контрольные разрешённые запросы успешны.", actual, status,
+              "Обычные HTTP/HTTPS-пробы и счётчик подходящего правила nftables")
+
+    check("transit_http", "Участок с открытым HTTP", "Доступный HTTP-участок отмечен как передача без защиты TLS.",
+          " · ".join(f"IPv{row['family']} — {outcomes[row['guestHTTP']['outcome']]}" for row in samples),
+          "observed" if any(row["guestHTTP"]["outcome"] == "success" for row in samples) else "unknown",
+          "Контрольный запрос к тестовой HTTP-службе. Трафик устройств пользователя не собирался.")
+
+    ready = all(row["adminBefore"].get("tls") == "TLSv1.3" and row["adminAfter"].get("tls") == "TLSv1.3" and
+                row["adminBefore"]["outcome"] == row["adminAfter"]["outcome"] == "success" for row in samples)
+    negative = [row[key]["outcome"] for row in samples for key in ("wrongName", "untrusted")]
+    identity_rejected = all(row["wrongName"].get("verifyCode") == HOSTNAME_MISMATCH and
+                            row["untrusted"].get("verifyCode") == SELF_SIGNED_CERTIFICATE for row in samples)
+    status = "attention" if {"success", "unexpected_response"}.intersection(negative) else "pass" if ready and identity_rejected else "unknown"
+    check("transit_certificate", "Доверие к сертификату и имя TLS-сервиса",
+          "Доверенный сервер отвечает по TLS 1.3. Чужое имя и недоверенный сертификат отклоняются.",
+          " · ".join(f"IPv{row['family']} — {row['adminBefore'].get('tls') or 'TLS не подтверждён'}, "
+                     f"другое имя: {outcomes[row['wrongName']['outcome']]}, "
+                     f"без доверия: {outcomes[row['untrusted']['outcome']]}" for row in samples),
+          status, "TLS-клиент проверяет цепочку доверия и имя. Используется временный сертификат стенда.")
+
+    integrity = trial["messageIntegrity"]
+    check("transit_integrity", "Целостность сообщения на уровне приложения",
+          "Исходное сообщение принимается, изменённый образец с прежним тегом отклоняется.",
+          "Исходный образец принят, изменённый отклонён" if integrity["original"] == "accepted" and
+          integrity["changed"] == "integrity_rejected" else "Получен неожиданный результат проверки целостности",
+          "pass" if integrity["original"] == "accepted" and integrity["changed"] == "integrity_rejected" else "attention",
+          "Локальные образцы и HMAC-SHA256. Изменённый образец не передаётся по сети.")
+    check("transit_replay", "Повтор уже принятого сообщения", "Один идентификатор сообщения используется один раз.",
+          "Повтор отклонён" if integrity["repeat"] == "replay_rejected" else "Повтор не был отклонён как повтор",
+          "pass" if integrity["repeat"] == "replay_rejected" else "attention",
+          "Локальная проверка одноразового идентификатора. Срок хранения и перезапуск сервиса не проверяются.")
+    return {"source": "transit", "name": "Защита данных в передаче · Lima", "count": len(samples),
+            "criteriaVersion": 1, "checks": checks, "findings": findings, "transit": trial}
+
+
 def model_priority(summary):
     if not isinstance(summary, dict) or not summary or any(
             key not in RULE_NAMES or type(count) is not int or count < 1 for key, count in summary.items()):
@@ -378,6 +450,9 @@ def main():
     live = commands.add_parser("live")
     live.add_argument("lima")
     live.add_argument("home")
+    transit = commands.add_parser("transit")
+    transit.add_argument("lima")
+    transit.add_argument("home")
     router = commands.add_parser("router")
     router.add_argument("path", type=Path)
     router.add_argument("policy_zones")
@@ -387,6 +462,8 @@ def main():
     try:
         if args.action == "live":
             report = live_report(args.lima, args.home)
+        elif args.action == "transit":
+            report = transit_report(args.lima, args.home)
         elif args.action == "router":
             values, _ = read_file(args.path)
             report = {"source": "router", "name": args.path.name, "criteriaVersion": 1,

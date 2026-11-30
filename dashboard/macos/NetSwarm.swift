@@ -684,7 +684,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, agentSetup())
         case "defenderProfile":
             try handleDefender(action, data: data, id: id)
-        case "defenderLAN", "defenderFirewall", "defenderLive", "defenderPick", "defenderRouter", "defenderSaveProfile",
+        case "defenderLAN", "defenderFirewall", "defenderLive", "defenderTransit", "defenderPick", "defenderRouter", "defenderSaveProfile",
              "defenderRefresh", "defenderApply", "defenderRollback", "defenderPriority", "defenderSave", "defenderSaveHTML":
             guard !defenderBusy else { throw OperationError("Защитный агент уже обрабатывает запрос.") }
             try handleDefender(action, data: data, id: id)
@@ -940,6 +940,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["profile": profile, "profileSaved": saving])
         case "defenderLAN":
             runLANDefender(id: id)
+        case "defenderTransit":
+            try runTransitDefender(id: id)
         case "defenderFirewall":
             guard defenderReport?["source"] as? String == "lan" else {
                 throw OperationError("Сначала проверь локальную сеть.")
@@ -975,6 +977,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             let source = action == "defenderRefresh" ? defenderReport?["source"] as? String : nil
             if source == "lan" {
                 runLANDefender(id: id)
+            } else if source == "transit" {
+                try runTransitDefender(id: id)
             } else if source == "router", let file = defenderFile {
                 runRouterDefender(file, id: id)
             } else if source == "file", let file = defenderFile {
@@ -1041,6 +1045,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 }
             }
         }
+    }
+
+    private func runTransitDefender(id: String) throws {
+        guard let lab = Lab.installed() else { throw OperationError("Lima со стендом NetSwarm не найдена.") }
+        runDefender(["transit", lab.executable.path, lab.home.path], id: id)
     }
 
     private func runRouterDefender(_ source: URL, id: String) {
