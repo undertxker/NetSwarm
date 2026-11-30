@@ -644,9 +644,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["devices": try encodedDevices(devices)])
         case "agentSetup":
             reply(id, agentSetup())
-        case "defenderLAN", "defenderFirewall", "defenderLive", "defenderPick", "defenderRefresh", "defenderApply", "defenderRollback", "defenderPriority", "defenderSave":
+        case "defenderLAN", "defenderFirewall", "defenderLive", "defenderPick", "defenderRefresh", "defenderApply", "defenderRollback", "defenderPriority", "defenderSave", "defenderSaveHTML":
             guard !defenderBusy else { throw OperationError("Защитный агент уже обрабатывает запрос.") }
-            try handleDefender(action, id: id)
+            try handleDefender(action, data: data, id: id)
         case "duelReplay":
             let match = field("match", in: data)
             guard ["history", "control"].contains(match),
@@ -881,7 +881,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         }
     }
 
-    private func handleDefender(_ action: String, id: String) throws {
+    private func handleDefender(_ action: String, data: [String: Any], id: String) throws {
         switch action {
         case "defenderLAN":
             runLANDefender(id: id)
@@ -953,17 +953,26 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             runDefender(["explain", input], id: id)
         default:
             guard let report = defenderReport else { throw OperationError("Сначала запусти проверку.") }
-            let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+            let html = action == "defenderSaveHTML"
+            let contents: Data
+            if html {
+                guard let markup = data["html"] as? String, markup.hasPrefix("<!doctype html>"), markup.utf8.count <= 2_000_000 else {
+                    throw OperationError("Не удалось создать HTML-отчёт.")
+                }
+                contents = Data(markup.utf8)
+            } else {
+                contents = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+            }
             let panel = NSSavePanel()
-            panel.allowedContentTypes = [.json]
-            panel.nameFieldStringValue = "NetSwarm-защита.json"
+            panel.allowedContentTypes = [html ? .html : .json]
+            panel.nameFieldStringValue = html ? "NetSwarm-защита.html" : "NetSwarm-защита.json"
             defenderBusy = true
             panel.beginSheetModal(for: window) { [weak self] response in
                 guard let self else { return }
                 defenderBusy = false
                 guard response == .OK, let path = panel.url else { reply(id, ["cancelled": true]); return }
                 do {
-                    try data.write(to: path, options: .atomic)
+                    try contents.write(to: path, options: .atomic)
                     reply(id, ["saved": path.lastPathComponent])
                 } catch {
                     reply(id, ["error": error.localizedDescription])
@@ -1019,8 +1028,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         let epoch = networkEpoch
         let browse = discovery ?? Discovery()
         let browseDelay: TimeInterval = discovery == nil ? 1.5 : 0
-        let webDevices = devices.filter { $0.web == "http" }
-        let snmpHosts = lldpSources.values.filter { $0.version == "2c" }.map(\.host).sorted()
+        let webDevices = devices.filter { $0.web == "http" || $0.web == "https" }
+        let snmpVersions = lldpSources.mapValues(\.version)
         defenderBusy = true
         DispatchQueue.main.asyncAfter(deadline: .now() + browseDelay) { [self] in
             guard epoch == networkEpoch else {
@@ -1032,7 +1041,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             probeQueue.async { [self] in
                 let local = localAddresses()
                 let neighbors = collectNeighbors(services, local: local)
-                let report = lanProtectionReport(local: local, neighbors: neighbors, webDevices: webDevices, snmpHosts: snmpHosts)
+                let report = lanProtectionReport(local: local, neighbors: neighbors, webDevices: webDevices, snmpVersions: snmpVersions)
                 DispatchQueue.main.async { [self] in
                     defenderBusy = false
                     guard epoch == networkEpoch else {
@@ -1052,7 +1061,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     }
 
     private func lanProtectionReport(local: [[String: String]], neighbors: [[String: String]],
-                                     webDevices: [Device], snmpHosts: [String]) -> [String: Any] {
+                                     webDevices: [Device], snmpVersions: [String: String]) -> [String: Any] {
         let interfaces = Set(local.compactMap { $0["interface"] }).sorted()
         let macHosts = Set(local.compactMap { $0["host"] })
         var seen = Set<String>()
@@ -1066,8 +1075,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             return observedNames.contains(host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")))
         }
         var findings: [[String: String]] = []
+        var checks: [[String: String]] = []
         func add(_ node: String, _ rule: String, _ title: String, _ evidence: String, _ advice: String, level: String = "warning") {
             findings.append(["node": node, "rule": rule, "title": title, "evidence": evidence, "advice": advice, "level": level])
+        }
+        func check(_ id: String, _ title: String, _ expected: String, _ actual: String, _ status: String, _ evidence: String) {
+            checks.append(["id": id, "title": title, "expected": expected, "actual": actual, "status": status, "evidence": evidence])
         }
 
         let firewall = try? runCommand(URL(fileURLWithPath: "/usr/libexec/ApplicationFirewall/socketfilterfw"),
@@ -1079,13 +1092,19 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         case (0, let output) where ["(State = 1)", "(State = 2)"].contains(where: output.contains): firewallState = "on"
         default: firewallState = "unknown"
         }
+        let firewallValues = ["on": "Включён", "off": "Выключен (0)", "unknown": "Состояние не получено"]
+        let firewallResults = ["on": "pass", "off": "attention", "unknown": "unknown"]
+        check("mac_firewall", "Брандмауэр macOS", "Брандмауэр включён.", firewallValues[firewallState] ?? "Состояние не получено",
+              firewallResults[firewallState] ?? "unknown", "Состояние Application Firewall на Mac")
         if firewallState == "off" {
             add("Этот Mac", "mac_firewall", "Брандмауэр macOS выключен", "Состояние брандмауэра · 0",
                 "Открой настройки брандмауэра, включи его и нажми «Перепроверить». Проверь доступ к нужным сервисам.", level: "high")
         }
 
         let tcp = try? runCommand(URL(fileURLWithPath: "/usr/sbin/netstat"), ["-an", "-p", "tcp"], timeout: 4)
-        let listeners = String(decoding: tcp?.stdout ?? Data(), as: UTF8.self).split(separator: "\n").compactMap { line -> String? in
+        let tcpOutput = String(decoding: tcp?.stdout ?? Data(), as: UTF8.self)
+        let tcpAvailable = tcp?.status == 0 && tcpOutput.contains("Local Address")
+        let listeners = tcpOutput.split(separator: "\n").compactMap { line -> String? in
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard fields.count >= 6, ["tcp4", "tcp6", "tcp46"].contains(fields[0]), fields[5] == "LISTEN",
                   let separator = fields[3].lastIndex(of: "."), let port = UInt16(fields[3][fields[3].index(after: separator)...]) else { return nil }
@@ -1095,16 +1114,33 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             return "\(fields[0]) [\(address)]:\(port)"
         }
         let visibleListeners = Set(listeners).sorted()
-        if !visibleListeners.isEmpty {
+        let tcpStatus = tcpAvailable ? (visibleListeners.isEmpty ? "pass" : "attention") : "unknown"
+        let tcpActual = tcpAvailable ? "Привязок к сетевым адресам: \(visibleListeners.count)" : "Таблица TCP недоступна"
+        check("mac_listeners", "TCP-службы на сетевых адресах Mac",
+              "Каждая сетевая привязка должна быть нужна. Локальным службам достаточно loopback.", tcpActual, tcpStatus,
+              "Таблица TCP LISTEN на Mac. Доступ с других устройств проверяется отдельно.")
+        if tcpAvailable && !visibleListeners.isEmpty {
             add("Этот Mac", "mac_listeners", "TCP-службы слушают сетевые интерфейсы",
                 visibleListeners.joined(separator: " · "),
                 "Проверь, какие службы нужны другим устройствам. Фактический доступ также зависит от брандмауэра.")
         }
-        for device in webDevices where here(device.host) {
+        let inScopeWeb = webDevices.filter { here($0.host) }
+        let httpDevices = inScopeWeb.filter { $0.web == "http" }
+        check("cleartext_http", "Сохранённое веб-управление",
+              "Для сохранённых ссылок управления используется HTTPS.",
+              "HTTP: \(httpDevices.count) · HTTPS: \(inScopeWeb.count - httpDevices.count)",
+              inScopeWeb.isEmpty ? "unknown" : (httpDevices.isEmpty ? "pass" : "attention"), "Подключения NetSwarm в текущей сети")
+        for device in httpDevices {
             add(device.name, "cleartext_http", "В NetSwarm сохранена HTTP-ссылка управления", device.host,
                 "Проверь, поддерживает ли устройство HTTPS, и сохрани HTTPS-ссылку после настройки.")
         }
-        for host in snmpHosts where here(host) {
+        let inScopeSNMP = snmpVersions.filter { here($0.key) }
+        let legacySNMP = inScopeSNMP.keys.filter { inScopeSNMP[$0] == "2c" }.sorted()
+        check("cleartext_snmp", "Опрос оборудования по SNMP",
+              "Источники LLDP используют SNMPv3 с аутентификацией и шифрованием.",
+              "SNMPv2c: \(legacySNMP.count) · SNMPv3: \(inScopeSNMP.count - legacySNMP.count)",
+              inScopeSNMP.isEmpty ? "unknown" : (legacySNMP.isEmpty ? "pass" : "attention"), "Настройки опроса NetSwarm в текущей сети")
+        for host in legacySNMP {
             add(host, "cleartext_snmp", "Опрос LLDP настроен на SNMPv2c", "Версия источника в NetSwarm · 2c",
                 "Если оборудование поддерживает SNMPv3, настрой на нём аутентификацию и шифрование, затем обнови источник LLDP.")
         }
@@ -1116,9 +1152,17 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             add(name, "announced_http", "Устройство объявляет HTTP через Bonjour", "\(address) · TCP \(port)",
                 "Проверь назначение службы. Если это панель управления, сверь наличие HTTPS в настройках устройства.")
         }
+        check("announced_http", "HTTP-службы в объявлениях Bonjour",
+              "Объявленные HTTP-службы проверены по назначению. Для панелей управления сверено использование HTTPS.",
+              "Объявлений HTTP в снимке: \(announced.count)", announced.isEmpty ? "unknown" : "attention",
+              "Объявления Bonjour. Настройки и ответы самих служб не проверены.")
+        check("device_config", "Конфигурация роутера и других устройств",
+              "Проверены версия прошивки, настройки управления и правила фильтрации устройства.",
+              "Конфигурации устройств не получены", "unknown", "Для проверки нужны данные от самих устройств")
 
         return ["source": "lan", "name": "Локальная сеть Mac", "count": peers.count, "interfaces": interfaces,
-                "firewall": firewallState, "tcpAvailable": tcp?.status == 0, "findings": findings,
+                "firewall": firewallState, "tcpAvailable": tcpAvailable, "findings": findings,
+                "criteriaVersion": 1, "checks": checks,
                 "peers": peers.map { row in row.filter { ["host", "interface", "name", "source", "role", "reachability"].contains($0.key) } },
                 "checkedAt": ISO8601DateFormatter().string(from: Date())]
     }

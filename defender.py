@@ -1,6 +1,7 @@
 """Audit Containerlab configuration and NetSwarm's local Lima containers."""
 
 import argparse
+from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import http.client
@@ -137,6 +138,31 @@ def port_finding(name, address, evidence, fix=None):
     return finding(name, "published_port", title, evidence, advice, level=level, fix=fix)
 
 
+def container_checks(findings, unit_count, port_count, *, live):
+    counts = Counter(item["rule"] for item in findings)
+    evidence = "Снимок Docker inspect" if live else "Объявленные настройки контейнерных узлов Containerlab"
+
+    def row(rule, title, expected, actual, *, source=evidence, incomplete=False):
+        status = "attention" if counts[rule] else "unknown" if incomplete or not unit_count else "pass"
+        return dict(id=rule, title=title, expected=expected, actual=actual, status=status, evidence=source)
+
+    unknown_ports = counts["unresolved_port"]
+    ports = f"Публикаций: {port_count} · требуют проверки: {counts['published_port']} · не разобрано: {unknown_ports}"
+    return [
+        row("published_port", "Публикация портов", "Локальные службы привязаны к loopback. Для остальных сверяется область доступа.",
+            ports, incomplete=bool(unknown_ports)),
+        row("privileged", "Привилегированный режим", "Режим privileged выключен. Для его включения требуется обоснование.",
+            f"Режим privileged включён явно или по умолчанию: {counts['privileged']} из {unit_count}"),
+        row("host_network", "Сеть хоста", "Использование сетевого режима host требует обоснования.",
+            f"Режим host: {counts['host_network']} из {unit_count}"),
+        row("host_pid", "Процессы хоста", "Доступ к пространству процессов хоста требует обоснования.",
+            f"Режим host: {counts['host_pid']} из {unit_count}"),
+        row("host_mount", "Критичные монтирования", "Не смонтированы корень файловой системы хоста и сокет Docker.",
+            f"Критичных монтирований: {counts['host_mount']}",
+            source=evidence if live else "Прямые записи binds в узлах. Действующие монтирования проверяются в Lima."),
+    ]
+
+
 def config_audit(data):
     source = data.decode("utf-8")
     config, locations = json.loads(command(["/usr/bin/ruby", "-e", PARSE_YAML], data=data))
@@ -151,12 +177,14 @@ def config_audit(data):
     if not all(isinstance(item, dict) for item in (defaults, kinds, groups)):
         raise ValueError("Проверь настройки defaults, kinds и groups.")
     findings, edits = [], []
+    unit_count = port_count = 0
     for name, node in nodes.items():
         if not isinstance(name, str) or not isinstance(node, dict):
             raise ValueError("В topology.nodes ожидаются именованные узлы с настройками.")
         kind = node.get("kind") or defaults.get("kind")
         if kind in ("bridge", "ovs-bridge", "host"):
             continue
+        unit_count += 1
         group = node.get("group")
         layers = [node, groups.get(group), kinds.get(kind), defaults]
         active = {}
@@ -174,6 +202,7 @@ def config_audit(data):
         ports = node.get("ports") or []
         if not isinstance(ports, list):
             raise ValueError("Поле ports должно быть списком.")
+        port_count += len(ports)
         for index, (line, start, end_line, end, value) in enumerate(locations.get(name, [])):
             match = PORT.fullmatch(value or "")
             try:
@@ -197,7 +226,7 @@ def config_audit(data):
                     edits.append((line, start, end, json.dumps(fix)))
     for line, start, end, value in sorted(edits, reverse=True):
         lines[line] = lines[line][:start] + value + lines[line][end:]
-    return findings, "".join(lines).encode("utf-8"), len(nodes)
+    return findings, "".join(lines).encode("utf-8"), (len(nodes), unit_count, port_count)
 
 
 def digest(data):
@@ -229,14 +258,14 @@ def file_report(path, action, expected):
         original, _ = read_file(backup)
     except FileNotFoundError:
         original = None
-    findings, revised, count = config_audit(current)
+    findings, revised, coverage = config_audit(current)
     if action != "audit" and digest(current) != expected:
         raise ValueError("Файл изменился. Запусти проверку ещё раз.")
     event = None
     if action == "apply":
         if current == revised:
             raise ValueError("В файле нет доступных исправлений.")
-        verified, leftover, _ = config_audit(revised)
+        verified, leftover, coverage = config_audit(revised)
         if revised != leftover:
             raise ValueError("Повторная проверка не подтвердила исправления.")
         if original is None:
@@ -251,12 +280,14 @@ def file_report(path, action, expected):
     elif action == "rollback":
         if original is None or current == original or config_audit(original)[1] != current:
             raise ValueError("Текущий файл отличается от версии, созданной агентом. Резервная копия сохранена.")
-        restored, candidate, count = config_audit(original)
+        restored, candidate, coverage = config_audit(original)
         atomic_replace(path, original, mode, current)
         current, findings, revised = original, restored, candidate
         event = {"action": "restored"}
     rollback = original is not None and current != original and config_audit(original)[1] == current
+    count, unit_count, port_count = coverage
     return {"source": "file", "name": path.name, "count": count, "findings": findings,
+            "criteriaVersion": 1, "checks": container_checks(findings, unit_count, port_count, live=False),
             "fingerprint": digest(current), "canApply": current != revised and original in (None, current),
             "canRollback": rollback, "backup": backup.name if original is not None else None, "event": event}
 
@@ -271,7 +302,7 @@ def live_report(lima, home):
     raw = command(prefix + ["inspect", "--type", "container", "--format", DOCKER_FIELDS, *names], env=env)
     rows = sorted(map(json.loads, raw.splitlines()), key=lambda row: row["name"])
     findings = []
-    count = 0
+    count = port_count = 0
     for row in rows:
         if row["lab"] not in LABS or not row["running"]:
             continue
@@ -282,6 +313,7 @@ def live_report(lima, home):
                                       row["pid"]))
         for port, bindings in sorted((row["ports"] or {}).items()):
             for binding in bindings or []:
+                port_count += 1
                 item = port_finding(name, bind_address(binding["HostIp"]),
                                     f"{binding['HostIp']} · {binding['HostPort']} → {port}")
                 if item:
@@ -289,7 +321,8 @@ def live_report(lima, home):
     if not count:
         raise ValueError("Контейнеры остановились во время проверки. Обнови снимок.")
     version = command(prefix + ["version", "--format", "{{.Server.Version}}"], env=env).decode().strip()
-    return {"source": "live", "name": "NetSwarm · Lima", "count": count, "findings": findings, "docker": version}
+    return {"source": "live", "name": "NetSwarm · Lima", "count": count, "findings": findings, "docker": version,
+            "criteriaVersion": 1, "checks": container_checks(findings, count, port_count, live=True)}
 
 
 def model_priority(summary):

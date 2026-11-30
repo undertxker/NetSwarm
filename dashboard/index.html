@@ -181,6 +181,14 @@ h3 {font-size:15px}
 .defender-toolbar p {margin:0}
 .defender-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))}
 .defender-high {border-left:4px solid var(--down-line)}
+.defender-criteria {margin:16px 0}
+.defender-criteria h3 {margin-bottom:5px}
+.defender-criteria .probe-table-wrap {margin-top:9px;max-height:none}
+.defender-table th,.defender-table td:nth-child(-n+3) {white-space:normal;vertical-align:top}
+.defender-table small {display:block;margin-top:4px;color:var(--mute)}
+.defender-check-status {font-weight:650}
+.defender-check-status[data-status="attention"] {color:var(--danger)}
+.defender-check-status[data-status="unknown"] {color:var(--mute)}
 .lldp-sources {margin:8px 0 0;padding:0;list-style:none}
 .lldp-sources li {display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--edge);padding:7px 0}
 .editor-empty {position:absolute;inset:42% 10% auto;text-align:center;color:var(--mute);pointer-events:none}
@@ -448,9 +456,20 @@ h3 {font-size:15px}
         <div><h2 id="defender-title"></h2><p class="meta" id="defender-coverage"></p></div>
         <div class="agent-actions">
           <button type="button" class="button" data-defender="defenderRefresh">Перепроверить</button>
-          <button type="button" class="button" data-defender="defenderSave">Сохранить отчёт…</button>
+          <button type="button" class="button" data-defender="defenderSaveHTML">Сохранить HTML…</button>
+          <button type="button" class="button" data-defender="defenderSave">Сохранить JSON…</button>
         </div>
       </div>
+      <section class="defender-criteria" id="defender-criteria" aria-labelledby="defender-criteria-title" hidden>
+        <h3 id="defender-criteria-title">Параметры и критерии защиты</h3>
+        <p class="meta" id="defender-criteria-summary"></p>
+        <div class="surface probe-table-wrap">
+          <table class="probe-table defender-table" aria-label="Результаты проверки защиты">
+            <thead><tr><th scope="col">Параметр</th><th scope="col">Критерий</th><th scope="col">Факт и источник</th><th scope="col">Статус</th></tr></thead>
+            <tbody id="defender-checks"></tbody>
+          </table>
+        </div>
+      </section>
       <div class="agent-actions">
         <button type="button" class="button" data-defender="defenderApply" hidden>Применить к файлу…</button>
         <button type="button" class="button" data-defender="defenderRollback" hidden>Восстановить из копии…</button>
@@ -493,7 +512,7 @@ function nativeRequest(action, data={}) {
   const id = String(++requestNumber);
   return new Promise(resolve => {
     const timeout=action==="start" ? 170000 : action==="searchLAN" || action==="agentRun" ? 120000 : 65000;
-    const modalActions=["agentPick","agentSave","defenderPick","defenderApply","defenderRollback","defenderSave"];
+    const modalActions=["agentPick","agentSave","defenderPick","defenderApply","defenderRollback","defenderSave","defenderSaveHTML"];
     const timer = modalActions.includes(action) ? null : setTimeout(() => {
       requests.delete(id);
       resolve({error:"Приложение не получило ответ вовремя."});
@@ -1987,10 +2006,39 @@ function defenderStatus(message, failed=false) {
   status.textContent=message;
   status.classList.toggle("failed",failed);
 }
+const defenderCheckLabels={pass:"Соответствует",attention:"Требует внимания",unknown:"Недостаточно данных"};
+function showDefenderChecks(report) {
+  const checks=report.checks ?? [];
+  byId("defender-criteria").hidden=checks.length===0;
+  const totals={pass:0,attention:0,unknown:0};
+  byId("defender-checks").replaceChildren(...checks.map(check=>{
+    const row=document.createElement("tr");
+    const status=Object.prototype.hasOwnProperty.call(defenderCheckLabels,check.status) ? check.status : "unknown";
+    const name=document.createElement("th");
+    name.scope="row";
+    name.textContent=check.title;
+    const expected=document.createElement("td"), actual=document.createElement("td"), result=document.createElement("td");
+    expected.textContent=check.expected;
+    actual.textContent=check.actual;
+    const source=document.createElement("small");
+    source.textContent=check.evidence;
+    actual.append(source);
+    result.className="defender-check-status";
+    result.dataset.status=status;
+    result.textContent=defenderCheckLabels[status];
+    totals[status]++;
+    row.append(name,expected,actual,result);
+    return row;
+  }));
+  const checkedAt=report.checkedAt ? new Date(report.checkedAt).toLocaleString("ru-RU") : "";
+  byId("defender-criteria-summary").textContent=[checkedAt,`Критерии v${report.criteriaVersion}`,
+    `Соответствует: ${totals.pass}`,`Требует внимания: ${totals.attention}`,`Недостаточно данных: ${totals.unknown}`].filter(Boolean).join(" · ");
+}
 function showDefenderReport(report) {
   defenderSource=report.source;
   byId("defender-report").hidden=false;
   byId("defender-title").textContent=report.name;
+  showDefenderChecks(report);
   const coverage=byId("defender-coverage");
   const peerDetails=byId("defender-peers");
   const isLAN=report.source==="lan";
@@ -2019,7 +2067,7 @@ function showDefenderReport(report) {
   if (report.backup) detail.push(`Резервная копия рядом с топологией — ${report.backup}.`);
   if (report.modelPriority) detail.push(`Приоритеты Qwen: ${report.modelPriority.priority.join(" → ")}.`);
   if (!report.event && fixes && !report.canApply) detail.push("Применение недоступно, пока рядом лежит резервная копия другой версии.");
-  if (!report.findings.length) detail.push("По проверенным правилам замечаний нет.");
+  if (!report.findings.length) detail.push("Замечаний по полученным данным нет. Охват указан в таблице проверок.");
   byId("defender-detail").textContent=detail.join(" ");
   byId("defender-detail").hidden=!detail.length;
   byId("defender-changes").hidden=!changes.length;
@@ -2050,12 +2098,39 @@ function showDefenderReport(report) {
     return card;
   }));
 }
+function defenderReportHTML() {
+  const report=document.implementation.createHTMLDocument("NetSwarm · Отчёт о защите");
+  report.documentElement.lang="ru";
+  const charset=report.createElement("meta");
+  charset.setAttribute("charset","utf-8");
+  const viewport=report.createElement("meta");
+  viewport.name="viewport";
+  viewport.content="width=device-width, initial-scale=1";
+  const style=report.createElement("style");
+  style.textContent=`
+    body{margin:24px auto;padding:0 16px;max-width:1040px;font:15px/1.45 system-ui,sans-serif;color:#14213d;background:#f4ede0}
+    h1,h2,h3{line-height:1.2}p{margin:.5em 0}.meta,small{color:#454b59}small{display:block;margin-top:4px}
+    [hidden]{display:none!important}.probe-table-wrap{overflow:auto;margin:12px 0 24px}
+    table{width:100%;border-collapse:collapse;background:#fff}th,td{text-align:left;vertical-align:top;padding:10px;border:1px solid #b4b8bf}
+    .defender-check-status{font-weight:700}.defender-check-status[data-status=attention]{color:#8d2948}
+    .agent-card{margin:12px 0;padding:12px;border:1px solid #b4b8bf;background:#fff}.agent-card h2{margin:0}
+    @media print{body{background:#fff}tr,.agent-card{break-inside:avoid}}
+  `;
+  report.head.prepend(charset,viewport,style);
+  const content=byId("defender-report").cloneNode(true);
+  content.querySelectorAll(".agent-actions").forEach(node=>node.remove());
+  const title=report.createElement("h1");
+  title.textContent="Отчёт NetSwarm о защите сети";
+  report.body.append(title,content);
+  return "<!doctype html>\n"+report.documentElement.outerHTML;
+}
 async function requestDefender(action) {
   for (const control of defenderActions) control.disabled=true;
   byId("defender-from-map").disabled=true;
   defenderStatus(action==="defenderPriority" ? "Qwen расставляет приоритеты…" : "Запрос защитному агенту…");
   try {
-    const result=await nativeRequest(action);
+    const payload=action==="defenderSaveHTML" ? {html:defenderReportHTML()} : {};
+    const result=await nativeRequest(action,payload);
     if (result.error) { defenderStatus(result.error,true); return; }
     if (result.report) showDefenderReport(result.report);
     if (result.saved) defenderStatus(`Отчёт сохранён в ${result.saved}`);
