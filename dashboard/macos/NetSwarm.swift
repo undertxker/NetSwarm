@@ -577,6 +577,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private var selectedAgentInput: URL?
     private var agentReport: Data?
     private var agentBusy = false
+    private var upkeepSnapshots: [URL] = []
+    private let upkeepQueue = DispatchQueue(label: "ru.netswarm.upkeep-status", qos: .utility)
     private var defenderFile: URL?
     private var defenderReport: [String: Any]?
     private var defenderBusy = false
@@ -682,6 +684,13 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["devices": try encodedDevices(devices)])
         case "agentSetup":
             reply(id, agentSetup())
+        case "upkeepStatus", "upkeepLocal", "upkeepPick":
+            if action == "upkeepPick" {
+                chooseUpkeepSnapshot(id: id)
+            } else {
+                if action == "upkeepLocal" { upkeepSnapshots.removeAll() }
+                readUpkeepStatus(id: id)
+            }
         case "defenderProfile":
             try handleDefender(action, data: data, id: id)
         case "defenderLAN", "defenderFirewall", "defenderLive", "defenderTransit", "defenderPick", "defenderRouter", "defenderSaveProfile",
@@ -812,6 +821,63 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         ["input": selectedAgentInput?.lastPathComponent ?? "Пример Lima · Смена маршрута",
          "example": selectedAgentInput == nil,
          "model": AgentRuntime.installed() != nil ? "Qwen 3B · локальный запуск" : "llama-server · 127.0.0.1:11435"]
+    }
+
+    private func chooseUpkeepSnapshot(id: String) {
+        let panel = NSOpenPanel()
+        panel.message = "Выбери один или несколько JSON-файлов состояния устройств NetSwarm."
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = upkeepSnapshots.first?.deletingLastPathComponent()
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            guard response == .OK, !panel.urls.isEmpty else {
+                reply(id, ["cancelled": true])
+                return
+            }
+            upkeepSnapshots = panel.urls
+            readUpkeepStatus(id: id)
+        }
+    }
+
+    private func readUpkeepStatus(id: String) {
+        let selected = upkeepSnapshots
+        let local = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/NetSwarm/Upkeep/status.json")
+        upkeepQueue.async { [weak self] in
+            guard let self else { return }
+            let files = selected.isEmpty ? [local] : selected
+            let records = files.map { self.upkeepRecord(file: $0, name: selected.isEmpty ? "Этот Mac" : $0.lastPathComponent) }
+            reply(id, ["records": records, "local": selected.isEmpty])
+        }
+    }
+
+    private func upkeepRecord(file: URL, name: String) -> [String: Any] {
+        do {
+            let attributes = try file.resourceValues(forKeys: [.isRegularFileKey])
+            guard attributes.isRegularFile == true else { throw OperationError("Ожидался обычный JSON-файл.") }
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let limit = 16 * 1024
+            let data = try handle.read(upToCount: limit + 1) ?? Data()
+            guard data.count <= limit,
+                  let snapshot = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  snapshot["schema"] as? Int == 1,
+                  let heartbeat = snapshot["heartbeat_at"] as? Double, heartbeat.isFinite,
+                  let ttl = snapshot["heartbeat_ttl_s"] as? Double, (1...300).contains(ttl),
+                  let lifecycle = snapshot["lifecycle"] as? String, ["running", "stopped"].contains(lifecycle),
+                  snapshot["device"] is String, snapshot["target"] is String,
+                  snapshot["starts"] is Int, snapshot["pid"] is Int else {
+                throw OperationError("Файл состояния агента имеет неподдерживаемый формат.")
+            }
+            return ["source": name, "snapshot": snapshot]
+        } catch {
+            let failure = error as NSError
+            if failure.domain == NSCocoaErrorDomain, [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(failure.code) {
+                return ["source": name]
+            }
+            return ["source": name, "error": error.localizedDescription]
+        }
     }
 
     private func chooseAgentInput(id: String) {

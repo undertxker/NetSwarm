@@ -176,6 +176,9 @@ h3 {font-size:15px}
 .agent-card dl {margin:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px 12px}
 .agent-card dt {color:var(--mute)}
 .agent-card dd {margin:0;text-align:right}
+#upkeep-cards dl {grid-template-columns:minmax(0,2fr) minmax(0,3fr);align-items:start}
+#upkeep-select-label {display:grid;gap:5px;min-width:0}
+#upkeep-select {max-width:100%}
 .agent-issues {margin:8px 0 15px;padding-left:22px}
 .defender-toolbar {align-items:center}
 .defender-toolbar p {margin:0}
@@ -418,6 +421,7 @@ h3 {font-size:15px}
   <div class="mode agent-switch" role="group" aria-label="Раздел ИИ-агентов">
     <button type="button" data-agent-view="analysis" aria-pressed="true" aria-controls="agent-analysis">Анализ журналов</button>
     <button type="button" data-agent-view="defender" aria-pressed="false" aria-controls="agent-defender">Защита сети</button>
+    <button type="button" data-agent-view="upkeep" aria-pressed="false" aria-controls="agent-upkeep">Состояние агента</button>
     <button type="button" data-agent-view="duel" aria-pressed="false" aria-controls="agent-duel">Поединок</button>
   </div>
   <div id="agent-analysis">
@@ -550,6 +554,46 @@ h3 {font-size:15px}
       </details>
     </div>
   </section>
+  <section id="agent-upkeep" aria-label="Состояние агента" hidden>
+    <div class="surface agent-toolbar">
+      <div class="agent-input">
+        <span class="meta" id="upkeep-source">Этот Mac</span>
+        <strong id="upkeep-device">Агент на устройстве</strong>
+      </div>
+      <label class="form-label" id="upkeep-select-label" hidden>Устройство
+        <select id="upkeep-select"></select>
+      </label>
+      <div class="agent-actions">
+        <button type="button" class="button" id="upkeep-local" hidden>Этот Mac</button>
+        <button type="button" class="button" id="upkeep-pick">Открыть файлы состояния…</button>
+      </div>
+    </div>
+    <p class="meta agent-status" id="upkeep-status" role="status"></p>
+    <div class="agent-grid" id="upkeep-cards" hidden>
+      <section class="surface agent-card">
+        <h2>Агент</h2>
+        <dl>
+          <dt>Состояние</dt><dd id="upkeep-health"></dd>
+          <dt>Последний сигнал</dt><dd id="upkeep-heartbeat"></dd>
+          <dt>Запусков · PID</dt><dd id="upkeep-process"></dd>
+          <dt>Анализ</dt><dd id="upkeep-analysis"></dd>
+        </dl>
+        <p class="meta" id="upkeep-conclusion" hidden></p>
+        <p class="meta" id="upkeep-model-error" hidden></p>
+      </section>
+      <section class="surface agent-card">
+        <h2>Сервис</h2>
+        <dl>
+          <dt>Адрес</dt><dd id="upkeep-target"></dd>
+          <dt>Последняя проба</dt><dd id="upkeep-probe"></dd>
+          <dt>Служба</dt><dd id="upkeep-unit"></dd>
+          <dt>Восстановление</dt><dd id="upkeep-recovery"></dd>
+          <dt>Последний запрос перезапуска</dt><dd id="upkeep-restart"></dd>
+        </dl>
+        <p class="meta" id="upkeep-recovery-error" hidden></p>
+      </section>
+    </div>
+  </section>
   <section id="agent-duel" aria-label="Поединок" hidden>
     <label class="duel-picker">Запись партии
       <select id="duel-match">
@@ -577,7 +621,7 @@ function nativeRequest(action, data={}) {
   const id = String(++requestNumber);
   return new Promise(resolve => {
     const timeout=action==="start" ? 170000 : action==="searchLAN" || action==="agentRun" ? 120000 : 65000;
-    const modalActions=["agentPick","agentSave","defenderPick","defenderRouter","defenderApply","defenderRollback","defenderSave","defenderSaveHTML"];
+    const modalActions=["agentPick","agentSave","upkeepPick","defenderPick","defenderRouter","defenderApply","defenderRollback","defenderSave","defenderSaveHTML"];
     const timer = modalActions.includes(action) ? null : setTimeout(() => {
       requests.delete(id);
       resolve({error:"Приложение не получило ответ вовремя."});
@@ -2334,6 +2378,104 @@ window.addEventListener("message",event=>{
   }
 });
 byId("duel-match").addEventListener("change",loadDuelMatch);
+
+const upkeepModes={rules:"Правила",single:"Один ИИ-агент",team:"Команда ИИ-агентов"};
+const upkeepRecovery={monitoring:"Наблюдение",measurement_unavailable:"Нет измерения",paused:"На паузе",
+  detecting:"Подтверждаем отказ",requesting:"Запрошен перезапуск",verifying:"Проверяем ответ после перезапуска",
+  cooldown:"Пауза между попытками",exhausted:"Лимит попыток исчерпан",restart_failed:"Запрос перезапуска завершился ошибкой",
+  recovered:"Ответ после перезапуска подтверждён",restored:"Сервис снова отвечает"};
+let upkeepTimer=null;
+let upkeepPending=0;
+let upkeepRequest=0;
+let upkeepResult={};
+
+function upkeepTime(seconds) {
+  return Number.isFinite(seconds) ? new Date(seconds*1000).toLocaleString("ru-RU") : "—";
+}
+
+function upkeepNote(id, message) {
+  const element=byId(id);
+  element.hidden=!message;
+  element.textContent=message;
+}
+
+function renderUpkeep(result) {
+  const records=result.records || [];
+  const selector=byId("upkeep-select");
+  const selected=selector.value;
+  const options=records.map(record=>({value:record.source,
+    text:record.snapshot?.device ? `${record.snapshot.device} · ${record.source}` : record.source}));
+  if (selector.options.length!==options.length || options.some((item,index)=>
+    selector.options[index].value!==item.value || selector.options[index].text!==item.text)) {
+    selector.replaceChildren(...options.map(item=>new Option(item.text,item.value)));
+    if (records.some(record=>record.source===selected)) selector.value=selected;
+  }
+  byId("upkeep-select-label").hidden=records.length<=1;
+  const record=records.find(item=>item.source===selector.value);
+  const data=record?.snapshot;
+  byId("upkeep-source").textContent=record?.source || "Агент";
+  byId("upkeep-device").textContent=data?.device || "Агент на устройстве";
+  byId("upkeep-local").hidden=result.local!==false;
+  byId("upkeep-cards").hidden=!data;
+  if (!data) {
+    byId("upkeep-status").textContent=result.error || record?.error || (result.local ?
+      "На этом Mac пока нет файла состояния. Запусти службу Upkeep или открой файл с устройства." :
+      "Файл состояния недоступен.");
+    return;
+  }
+  const age=Date.now()/1000-data.heartbeat_at;
+  const stale=data.lifecycle==="running" && (age < -5 || age > data.heartbeat_ttl_s);
+  byId("upkeep-status").textContent=result.local ? "Обновляется каждые 3 секунды." : "Показания перечитываются из выбранных файлов.";
+  byId("upkeep-health").textContent=data.lifecycle==="stopped" ? "Остановлен" : stale ? "Нет свежего сигнала" : "Работает";
+  byId("upkeep-health").classList.toggle("failed",stale);
+  byId("upkeep-heartbeat").textContent=upkeepTime(data.heartbeat_at);
+  byId("upkeep-process").textContent=`${data.starts} · ${data.pid}`;
+  const modeLabel=upkeepModes[data.effective_mode] || "Ожидание проб";
+  byId("upkeep-analysis").textContent=data.model_error ? "Резервный режим · правила" :
+    data.analyzing && !stale && data.lifecycle==="running" ? `${modeLabel} · идёт анализ` : modeLabel;
+  const diagnosis=data.analysis?.conclusion?.diagnosis || data.analysis?.conclusion?.verdict;
+  upkeepNote("upkeep-conclusion",typeof diagnosis==="string" ? diagnosis : "");
+  upkeepNote("upkeep-model-error",typeof data.model_error==="string" ? data.model_error : "");
+  byId("upkeep-target").textContent=data.target;
+  byId("upkeep-probe").textContent=data.probe?.measured===true ?
+    `${data.probe.ok ? "Ответ получен" : "Нет ответа"} · ${upkeepTime(data.probe.time)}` :
+    data.probe ? "Ошибка измерения" : "Ожидание";
+  byId("upkeep-probe").classList.toggle("failed",data.probe?.measured===true && !data.probe.ok);
+  const recovery=data.recovery;
+  byId("upkeep-unit").textContent=recovery?.unit || "—";
+  byId("upkeep-recovery").textContent=recovery ? upkeepRecovery[recovery.state] || "Неизвестно" : "Только наблюдение";
+  byId("upkeep-restart").textContent=upkeepTime(recovery?.attempted_at);
+  upkeepNote("upkeep-recovery-error",typeof recovery?.error==="string" ? recovery.error : "");
+}
+
+async function refreshUpkeep(action="upkeepStatus") {
+  if (action==="upkeepStatus" && upkeepPending) return;
+  const request=++upkeepRequest;
+  upkeepPending++;
+  const button=byId("upkeep-pick");
+  if (action==="upkeepPick") button.disabled=true;
+  try {
+    const result=await nativeRequest(action);
+    if (request===upkeepRequest && !result.cancelled) {
+      upkeepResult=result;
+      renderUpkeep(result);
+    }
+  } finally {
+    upkeepPending--;
+    if (action==="upkeepPick") button.disabled=false;
+  }
+}
+
+function syncUpkeep() {
+  clearInterval(upkeepTimer);
+  if (mode!=="agents" || byId("agent-upkeep").hidden) return;
+  refreshUpkeep();
+  upkeepTimer=setInterval(refreshUpkeep,3000);
+}
+
+byId("upkeep-pick").addEventListener("click",()=>refreshUpkeep("upkeepPick"));
+byId("upkeep-local").addEventListener("click",()=>refreshUpkeep("upkeepLocal"));
+byId("upkeep-select").addEventListener("change",()=>renderUpkeep(upkeepResult));
 for (const button of document.querySelectorAll("[data-agent-view]")) {
   button.addEventListener("click",()=>{
     const view=button.dataset.agentView;
@@ -2343,6 +2485,7 @@ for (const button of document.querySelectorAll("[data-agent-view]")) {
     }
     if (view==="duel") loadDuelMatch();
     if (view==="defender") loadDefenderProfile();
+    syncUpkeep();
   });
 }
 for (const button of document.querySelectorAll("[data-mode]")) {
@@ -2358,6 +2501,7 @@ for (const button of document.querySelectorAll("[data-mode]")) {
       other.setAttribute("aria-pressed",String(other.dataset.mode===mode));
     }
     syncLive();
+    syncUpkeep();
     render();
     if (mode==="editor") initializeEditor();
     if (mode==="agents") loadAgentSetup();
