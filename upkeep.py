@@ -3,7 +3,7 @@
 import argparse
 from collections import deque
 from contextlib import contextmanager
-import fcntl
+import errno
 import ipaddress
 import json
 import logging
@@ -21,7 +21,13 @@ import tempfile
 import time
 
 from agents import analyze
-from probe import positive, summarize_samples
+from probe import check as check_http, positive, summarize_samples
+import windows_tasks
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 
 HERE = Path(__file__).resolve().parent
@@ -33,9 +39,13 @@ STATUS = "status.json"
 FAILURES_TO_RESTART = 3
 MAX_RESTARTS = 3
 RESTART_COOLDOWN = 30
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def state_directory():
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        return base / "NetSwarm/Upkeep"
     if sys.platform == "darwin":
         return Path.home() / "Library/Application Support/NetSwarm/Upkeep"
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "netswarm/upkeep"
@@ -47,7 +57,14 @@ def atomic_write(path, contents):
     try:
         with stream:
             stream.write(contents)
-        temporary.replace(path)
+        for attempt in range(5):
+            try:
+                temporary.replace(path)
+                break
+            except PermissionError:
+                if sys.platform != "win32" or attempt == 4:
+                    raise
+                time.sleep(0.05)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -59,16 +76,26 @@ def write_json(path, contents):
 @contextmanager
 def exclusive(directory):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (directory / "agent.lock").open("a", encoding="utf-8") as lock:
+    with (directory / "agent.lock").open("a+b") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
+            if os.name == "nt":
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                raise
             raise ValueError("Агент уже запущен с этой папкой состояния.") from error
-        yield
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def notify_systemd(message):
-    address = os.environ.get("NOTIFY_SOCKET")
+    address = os.environ.get("NOTIFY_SOCKET") if sys.platform == "linux" else None
     if address:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
             channel.setblocking(False)
@@ -83,11 +110,19 @@ def read_status(path):
     return data
 
 
+def endpoint_python():
+    executable = Path(sys.executable)
+    if sys.platform == "win32" and executable.name.lower() == "pythonw.exe":
+        executable = executable.with_name("python.exe")
+    return str(executable)
+
+
 def probe(target, port):
-    command = [sys.executable, "-B", str(HERE / "probe.py"), "watch", "--target", target,
+    command = [endpoint_python(), "-X", "utf8", "-B", str(HERE / "probe.py"), "watch", "--target", target,
                "--port", str(port), "--timeout", "2", "--count", "1", "--require-success"]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=PROBE_DEADLINE)
+        result = subprocess.run(command, capture_output=True, encoding="utf-8", timeout=PROBE_DEADLINE,
+                                creationflags=CREATE_NO_WINDOW)
         if result.returncode not in (0, 1) or not result.stdout:
             raise ValueError("Процесс HTTP-пробы завершился без измерения.")
         sample = json.loads(result.stdout)
@@ -106,9 +141,10 @@ class ModelJob:
         self.deadline = time.monotonic() + args.deadline
         try:
             self.process = subprocess.Popen(
-                [sys.executable, "-B", str(HERE / "agents.py"), str(source), "--mode", args.mode,
+                [endpoint_python(), "-X", "utf8", "-B", str(HERE / "agents.py"), str(source), "--mode", args.mode,
                  "--model", args.model, "--port", str(args.model_port)],
                 stdin=subprocess.DEVNULL, stdout=self.output, stderr=subprocess.STDOUT,
+                creationflags=CREATE_NO_WINDOW,
             )
         except BaseException:
             self.output.close()
@@ -148,7 +184,8 @@ class Monitor:
                       "target": f"{args.target}:{args.port}", "probe": None,
                       "requested_mode": args.mode, "effective_mode": None, "analysis": None,
                       "model_error": None, "analyzing": False}
-        self.recovery = Recovery(args, self.state["target"], prior, self.event) if args.restart_user_unit else None
+        recover = args.restart_user_unit or args.restart_windows_demo
+        self.recovery = Recovery(args, self.state["target"], prior, self.event) if recover else None
         if self.recovery is not None:
             self.state["recovery"] = self.recovery.status
         self.samples = deque(maxlen=20)
@@ -263,7 +300,8 @@ class Monitor:
 
 class Recovery:
     def __init__(self, args, target, prior, event):
-        self.unit = args.restart_user_unit
+        self.windows_demo = args.restart_user_unit is None
+        self.unit = windows_tasks.DEMO_TASK if self.windows_demo else args.restart_user_unit
         self.pause = args.state_dir / "recovery.paused"
         self.event = event
         saved = prior.get("recovery")
@@ -312,10 +350,13 @@ class Recovery:
         persist()
         self.event("restart_requested", unit=self.unit, attempt=self.status["attempts"])
         try:
-            subprocess.run(
-                ["systemctl", "--user", "--no-ask-password", "--no-block", "--job-mode=fail", "restart", self.unit],
-                capture_output=True, text=True, check=True, timeout=3,
-            )
+            if self.windows_demo:
+                windows_tasks.run(windows_tasks.RESTART, timeout=9)
+            else:
+                subprocess.run(
+                    ["systemctl", "--user", "--no-ask-password", "--no-block", "--job-mode=fail", "restart", self.unit],
+                    capture_output=True, text=True, check=True, timeout=3,
+                )
             self.status.update(state="verifying", accepted=True)
             self.event("restart_accepted", unit=self.unit)
         except (OSError, subprocess.SubprocessError) as error:
@@ -357,6 +398,41 @@ WantedBy=default.target
 """
 
 
+def windows_command(args):
+    if sys.platform != "win32":
+        raise ValueError("Эта команда предназначена для Windows.")
+    if args.command == "windows-remove":
+        windows_tasks.run(windows_tasks.REMOVE)
+        print("Тестовые задачи NetSwarm удалены. Журналы сохранены.")
+        return
+    if args.command == "windows-demo-stop":
+        windows_tasks.run(windows_tasks.STOP)
+        print("Тестовая служба остановлена. Проверь, как работает восстановление.")
+        return
+    started = time.time()
+    analysis = ["--mode", args.mode, "--model", args.model, "--model-port", str(args.model_port)]
+    windows_tasks.install(HERE, args.state_dir, "0.0.0.0" if args.lan else "127.0.0.1", args.port, analysis)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            snapshot = read_status(args.state_dir / STATUS)
+            if (snapshot["started_at"] >= started and snapshot["lifecycle"] == "running"
+                    and snapshot["target"] == f"127.0.0.1:{args.port}"
+                    and (snapshot["probe"] or {}).get("ok") and check_http("127.0.0.1", args.port, 1)["ok"]):
+                print(f"Агент запущен, HTTP-сервис отвечает на порту {args.port}.\n{args.state_dir / STATUS}")
+                return
+        except FileNotFoundError:
+            pass
+        time.sleep(0.5)
+    raise ValueError("Задачи зарегистрированы, но пока нет подтверждённого ответа. Проверь Планировщик заданий и команду status.")
+
+
+def model_options(parser):
+    parser.add_argument("--mode", choices=("rules", "single", "team"), default="rules")
+    parser.add_argument("--model", default="netswarm-local")
+    parser.add_argument("--model-port", type=int, default=11435)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -366,19 +442,31 @@ def main():
         if name != "status":
             command.add_argument("--target", type=ipaddress.IPv4Address, default="127.0.0.1")
             command.add_argument("--port", type=int, default=8080)
-            command.add_argument("--mode", choices=("rules", "single", "team"), default="rules")
-            command.add_argument("--model", default="netswarm-local")
-            command.add_argument("--model-port", type=int, default=11435)
+            model_options(command)
             command.add_argument("--interval", type=positive, default=5)
             command.add_argument("--deadline", type=positive, default=35)
             command.add_argument("--retry", type=positive, default=60)
-            command.add_argument("--restart-user-unit", help="Имя одной пользовательской службы systemd на этом устройстве.")
+            recovery = command.add_mutually_exclusive_group()
+            recovery.add_argument("--restart-user-unit", help="Имя одной пользовательской службы systemd на этом устройстве.")
+            recovery.add_argument("--restart-windows-demo", action="store_true", help="Восстанавливать локальный тестовый сервис NetSwarm в Windows.")
+    install = commands.add_parser("windows-install", help="Установить и запустить тестовый агент и HTTP-службу в Windows.")
+    install.add_argument("--state-dir", type=Path, default=state_directory())
+    install.add_argument("--port", type=int, default=18080)
+    install.add_argument("--lan", action="store_true", help="Разрешить тестовому HTTP-сервису принимать подключения по сети.")
+    model_options(install)
+    commands.add_parser("windows-demo-stop", help="Остановить тестовый сервис для проверки восстановления.")
+    commands.add_parser("windows-remove", help="Удалить две тестовые задачи Windows и сохранить журналы.")
     args = parser.parse_args()
-    args.state_dir = args.state_dir.expanduser().resolve()
-    if args.command != "status":
+    if hasattr(args, "state_dir"):
+        args.state_dir = args.state_dir.expanduser().resolve()
+    if hasattr(args, "port") and not 1 <= args.port <= 65535:
+        parser.error("Порт должен быть в диапазоне 1–65535.")
+    if hasattr(args, "model_port") and not 1 <= args.model_port <= 65535:
+        parser.error("Порт модели должен быть в диапазоне 1–65535.")
+    if args.command in ("run", "service-file"):
         args.target = str(args.target)
-        if not 1 <= args.port <= 65535 or not 1 <= args.model_port <= 65535:
-            parser.error("Порт должен быть в диапазоне 1–65535.")
+        if args.restart_windows_demo and (sys.platform != "win32" or args.target != "127.0.0.1"):
+            parser.error("Восстановление тестового сервиса Windows поддерживается только по адресу 127.0.0.1 на Windows.")
         if args.restart_user_unit and (
             sys.platform != "linux" or not shutil.which("systemctl") or args.target != "127.0.0.1"
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\.service", args.restart_user_unit)
@@ -386,7 +474,9 @@ def main():
         ):
             parser.error("Для восстановления укажи отдельную службу systemd и адрес 127.0.0.1 на Linux.")
     try:
-        if args.command == "service-file":
+        if args.command.startswith("windows-"):
+            windows_command(args)
+        elif args.command == "service-file":
             if sys.platform not in ("darwin", "linux"):
                 raise ValueError("Поддерживаются службы macOS и Linux с systemd.")
             print(service_file(args), end="")
@@ -403,8 +493,9 @@ def main():
                 signal.signal(signal.SIGINT, monitor.stop)
                 signal.signal(signal.SIGTERM, monitor.stop)
                 monitor.run()
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"NetSwarm: {error}", file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", None) or str(error)
+        print(f"NetSwarm: {str(detail).strip()[-1000:]}", file=sys.stderr)
         return 1
     return 0
 
