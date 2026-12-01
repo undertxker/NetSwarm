@@ -26,7 +26,8 @@ header {justify-content:space-between;padding-bottom:21px;border-bottom:1px soli
 .brand {font-size:22px;font-weight:750;letter-spacing:-.045em}
 .mode {gap:3px;border:1px solid var(--edge);border-radius:8px;padding:3px}
 .mode button,.button {border:1px solid transparent;border-radius:5px;background:transparent;padding:7px 12px}
-.mode button[aria-pressed=true] {background:var(--accent);color:var(--ink);font-weight:650}
+.mode button {font-weight:650}
+.mode button[aria-pressed=true] {background:var(--accent);color:var(--ink)}
 .button {border-color:var(--edge);background:var(--panel)}
 main {margin-top:30px}
 h1 {margin:0;font-size:clamp(27px,4vw,42px);letter-spacing:-.05em;line-height:1.1}
@@ -79,7 +80,8 @@ h3 {font-size:15px}
 .picker select {width:100%;background:var(--field);color:var(--text);border:1px solid var(--edge);border-radius:5px;padding:6px 8px;font:inherit}
 .panel .action {width:100%;text-align:left}
 .panel .action:not(:disabled) {border-color:var(--edge);color:var(--ink)}
-#toggle:not(:disabled),#toggle-live:not(:disabled),#start-lab:not(:disabled),#agent-run:not(:disabled),#defender-lan:not(:disabled) {
+#toggle:not(:disabled),#toggle-live:not(:disabled),#start-lab:not(:disabled),#agent-run:not(:disabled),#defender-lan:not(:disabled),
+#cisco-add,#cisco-read:not([aria-disabled=true]) {
   border-color:var(--accent);background:var(--accent);color:var(--ink);font-weight:650;
 }
 .log {margin-top:25px;padding:14px 17px;border:1px solid var(--edge);border-radius:10px;background:var(--panel)}
@@ -129,8 +131,8 @@ h3 {font-size:15px}
 .live-heading {display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
 .live-heading .mode {margin-top:4px}
 .live-stand-heading {row-gap:8px}
-.live-stand-heading .mode button {font-weight:650}
 .live-stand-heading .sub {flex:0 0 100%;margin:0}
+#lab-action-status:not(:empty) {margin-bottom:12px}
 .live-scroll {overflow:auto;max-height:590px;margin:0 -2px;padding:2px}
 .live-diagram {height:auto;min-height:228px}
 .live-diagram .node {min-width:92px;max-width:130px;padding:7px 9px;display:block;overflow:hidden}
@@ -163,9 +165,13 @@ h3 {font-size:15px}
 .probe-table td:nth-child(-n+3) {white-space:nowrap}
 .probe-table td small {display:block;color:var(--mute)}
 .probe-table tr.failed {background:var(--down-fill)}
-.cisco-picker {flex:1;min-width:190px}
+.cisco-picker {display:grid;flex:1;gap:4px;min-width:min(100%,190px)}
+.cisco-picker select {max-width:100%;min-width:0;padding:6px 8px;font:inherit;color:var(--text);background:var(--field);border:1px solid var(--edge);border-radius:5px}
+#cisco-add-hint {flex:1;min-width:min(100%,200px)}
+#cisco-status:not(:empty) {margin-top:8px}
+#cisco-read[aria-disabled=true] {cursor:default;opacity:.6}
 #cisco-connections {margin:12px 0}
-#cisco-connections .device-form {margin-top:10px}
+#cisco-connections .device-form {margin-top:10px;grid-template-columns:1fr 1.2fr 1fr 72px auto}
 #cisco-raw {margin:10px 0 0;max-height:360px;overflow:auto;font-size:12px;tab-size:4}
 #cisco-results .bar {margin:12px 0}
 #cisco-results .probe-table-wrap {margin-bottom:8px}
@@ -225,7 +231,7 @@ h3 {font-size:15px}
 .confirmed {color:var(--status-ok)}
 .failed {color:var(--danger)}
 @media(max-width:760px) {.layout {grid-template-columns:1fr}.diagram {height:260px}}
-@media(max-width:760px) {.device-form {grid-template-columns:1fr 1fr}}
+@media(max-width:760px) {.device-form,#cisco-connections .device-form {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 @media(max-width:760px) {.editor-grid {grid-template-columns:1fr}.editor-diagram {height:310px}}
 @media(max-width:520px) {.editor-check {grid-template-columns:1fr 1fr}.editor-check button {grid-column:1/-1}}
 @media(max-width:460px) {.wrap {padding-inline:11px}.graph {padding:6px}.node {min-width:43px;padding:4px}.node strong {font-size:13px}.node small {font-size:10px}.diagram {height:230px}.mode button {padding:7px 8px}}
@@ -297,8 +303,8 @@ h3 {font-size:15px}
       <span class="meta" id="lan-search-status" role="status" hidden></span>
     </div>
     <div class="actions">
-      <button type="button" class="button" id="start-lab" hidden>Запустить стенд</button>
-      <button type="button" class="button" id="restore-lab" hidden>Восстановить стенд</button>
+      <button type="button" class="button" id="start-lab" aria-describedby="lab-action-status" hidden>Запустить стенд</button>
+      <button type="button" class="button" id="restore-lab" aria-describedby="lab-action-status" hidden>Восстановить стенд</button>
       <label class="lan-filter" id="lan-search-option" hidden><input type="checkbox" id="auto-discover-lan" checked>Автопоиск устройств</label>
       <label class="lan-filter" id="stale-filter" hidden><input type="checkbox" id="hide-stale">Скрыть устаревшие записи</label>
       <label class="lan-filter" id="equipment-filter" hidden><input type="checkbox" id="equipment-only">Топология оборудования</label>
@@ -306,6 +312,7 @@ h3 {font-size:15px}
       <button type="button" class="button" id="refresh-live">Обновить</button>
     </div>
   </div>
+  <p class="meta" id="lab-action-status" role="status"></p>
   <div class="layout">
     <section class="surface graph" aria-label="Карта сети">
       <div class="live-scroll" id="live-scroll"><div id="live-diagram" class="diagram live-diagram"></div></div>
@@ -323,7 +330,7 @@ h3 {font-size:15px}
       <h2 id="live-selection"></h2>
       <p class="meta" id="live-selection-state" role="status"></p>
       <ul class="live-ports" id="live-ports"></ul>
-      <button type="button" class="button action" id="toggle-live" hidden></button>
+      <button type="button" class="button action" id="toggle-live" aria-describedby="lab-action-status" hidden></button>
       <button type="button" class="button action" id="open-node" hidden>Открыть терминал узла</button>
       <button type="button" class="button action" id="ping-peer" hidden>Проверить связь</button>
       <button type="button" class="button action" id="configure-peer" hidden>Настроить подключение</button>
@@ -363,13 +370,13 @@ h3 {font-size:15px}
   <ul id="lldp-sources" class="lldp-sources"></ul>
   <div id="lan-device-slot"><div id="saved-connections">
   <h3 class="section-heading" id="saved-connections-title">Сохранённые подключения</h3>
-  <p class="sub">Добавь адрес устройства в тестовой сети для ping, SSH или входа в его веб-интерфейс.</p>
+  <p class="sub" id="saved-connections-help">Добавь адрес устройства в тестовой сети для ping, SSH или входа в его веб-интерфейс.</p>
   <form id="device-form" class="surface device-form">
     <label>Имя<input name="name" maxlength="80" required placeholder="MikroTik"></label>
     <label>IP или DNS<input name="host" maxlength="253" required placeholder="192.168.88.1" autocapitalize="off" spellcheck="false"></label>
     <label>SSH-логин<input name="user" maxlength="64" placeholder="admin" autocapitalize="off" spellcheck="false"></label>
     <label>SSH-порт<input name="port" type="number" min="1" max="65535" value="22" required></label>
-    <label>Веб-интерфейс<select name="web"><option value="">Нет</option><option value="https">HTTPS</option><option value="http">HTTP</option></select></label>
+    <label id="device-web-label">Веб-интерфейс<select name="web"><option value="">Нет</option><option value="https">HTTPS</option><option value="http">HTTP</option></select></label>
     <button type="submit" class="button">Добавить</button>
   </form>
   <p id="device-feedback" class="device-feedback" role="status"></p>
@@ -378,17 +385,21 @@ h3 {font-size:15px}
   </section>
   </div>
   <section id="cisco-page" aria-label="Cisco" hidden>
-    <div class="surface agent-toolbar">
-      <label class="form-label cisco-picker" for="cisco-switch">Коммутатор
-        <select id="cisco-switch"></select>
-      </label>
-      <button type="button" class="button" id="cisco-read" disabled>Прочитать таблицу</button>
+    <div class="surface live-form">
+      <div class="actions">
+        <p id="cisco-add-hint">Добавь SSH-подключение, чтобы прочитать таблицу MAC коммутатора.</p>
+        <button type="button" class="button" id="cisco-add" aria-controls="cisco-connections">Добавить коммутатор</button>
+        <label class="cisco-picker" id="cisco-picker-label" for="cisco-switch" hidden>Коммутатор
+          <select id="cisco-switch"></select>
+        </label>
+        <button type="button" class="button" id="cisco-read" aria-describedby="cisco-status" hidden>Прочитать таблицу</button>
+      </div>
+      <p class="meta" id="cisco-status" role="status"></p>
     </div>
     <details class="surface live-form" id="cisco-connections">
       <summary>Сохранённые подключения</summary>
       <div id="cisco-device-slot"></div>
     </details>
-    <p class="meta agent-status" id="cisco-status" role="status"></p>
     <section id="cisco-results" aria-labelledby="cisco-title" hidden>
       <div class="live-heading">
         <div><h2 id="cisco-title">Таблица коммутации</h2><p class="meta" id="cisco-evidence"></p></div>
@@ -419,7 +430,7 @@ h3 {font-size:15px}
   <div class="editor-top">
     <div><h1>Симуляция сети</h1><p class="sub">Добавляй узлы, перетаскивай их и соединяй кабелями.</p></div>
     <div class="actions">
-      <button type="button" class="button primary" id="run-model" disabled>Запустить схему</button>
+      <button type="button" class="button primary" id="run-model" aria-describedby="model-run-detail" disabled>Запустить схему</button>
       <button type="button" class="button" id="example-model">Загрузить пример</button>
       <button type="button" class="button" id="reset-model">Восстановить элементы</button>
     </div>
@@ -436,7 +447,7 @@ h3 {font-size:15px}
           <form id="check-model-route" class="editor-form editor-check" aria-label="Проверка маршрута">
             <label class="form-label">Откуда<select id="model-source"></select></label>
             <label class="form-label">Куда<select id="model-target"></select></label>
-            <button class="button secondary" type="submit">Проверить маршрут</button>
+            <button class="button secondary" type="submit" aria-describedby="model-route">Проверить маршрут</button>
           </form>
           <p class="meta editor-result" id="model-route" role="status"></p>
         </div>
@@ -650,6 +661,7 @@ h3 {font-size:15px}
           <dt>Последний запрос перезапуска</dt><dd id="upkeep-restart"></dd>
         </dl>
         <p class="meta" id="upkeep-recovery-error" hidden></p>
+        <p class="meta" id="upkeep-recovery-evidence" hidden></p>
       </section>
     </div>
     <section class="surface agent-card" id="upkeep-timeline" aria-labelledby="upkeep-timeline-title" hidden>
@@ -722,6 +734,7 @@ let timer = null;
 let generation = 0;
 let lastLive = null;
 let labBusy = false;
+let labActionStatus = "";
 const mac = Boolean(native);
 const localServer = location.protocol === "http:" || location.protocol === "https:";
 
@@ -826,8 +839,19 @@ function render() {
     byId("cisco-page").hidden=!cisco;
     const connections=byId("saved-connections");
     const slot=byId(cisco ? "cisco-device-slot" : "lan-device-slot");
-    if (connections.parentElement!==slot) slot.append(connections);
-    byId("saved-connections-title").hidden=cisco;
+    if (connections.parentElement!==slot) {
+      slot.append(connections);
+      const form=byId("device-form");
+      form.elements.user.required=cisco;
+      form.elements.web.disabled=cisco;
+      form.elements.name.placeholder=cisco?"Cisco SW1":"MikroTik";
+      form.querySelector("button").textContent=cisco?"Сохранить коммутатор":"Добавить";
+      byId("device-web-label").hidden=cisco;
+      byId("saved-connections-title").hidden=cisco;
+      byId("saved-connections-help").textContent=cisco
+        ? "Укажи адрес и SSH-логин. Для чтения нужны ключ пользователя и проверенный ключ коммутатора в настройках SSH Mac."
+        : "Добавь адрес устройства в тестовой сети для ping, SSH или входа в его веб-интерфейс.";
+    }
     if (cisco) {
       byId("live-description").textContent="Таблица коммутации Cisco IOS и IOS XE по SSH.";
       renderCisco();
@@ -907,12 +931,19 @@ function counted(value, forms) {
 }
 
 const neighborEvidence = {cached:"Запись в кэше",stale:"Устаревшая запись",reachable:"Связь недавно подтверждена"};
+const observationTime = value => new Date(value).toLocaleTimeString("ru-RU");
 
 function completedNeighborProbe(probe,result) {
   const checkedAt=Date.now();
   const answered=result.outcome==="reply" || result.outcome==="noReply";
   return {...probe,busy:false,detail:result.detail || result.error,checkedAt,
-    outcome:answered ? result.outcome : probe.outcome,at:answered ? checkedAt : probe.at};
+    outcome:answered ? result.outcome : probe.outcome,at:answered ? checkedAt : probe.at,
+    lastReplyAt:result.outcome==="reply" ? checkedAt : probe.lastReplyAt};
+}
+
+function latestNeighborProbe(manual,automatic) {
+  const probe=automatic && !manual?.busy && automatic.at>(manual?.at ?? 0) ? automatic : manual;
+  return probe && {...probe,lastReplyAt:Math.max(manual?.lastReplyAt ?? 0,automatic?.lastReplyAt ?? 0)};
 }
 
 function limaBoard(snapshot) {
@@ -990,7 +1021,9 @@ function lanBoard() {
       if (info.host.includes(".")) peer.managementHost ??= info.host;
     }
     if (info.reachability && !peer.local) (peer.cacheEntries ??= []).push(info);
-    const observation = [info.host,info.interface,info.type,info.source,neighborEvidence[info.reachability]].filter(Boolean).join(" · ");
+    const readAt=info.source==="Ping"?automaticProbes.get(info.host)?.at:hardwareCheckedAt;
+    const observation = [info.source,info.host,info.interface,info.type,neighborEvidence[info.reachability],
+      readAt && (info.source==="Ping"?"Проба в ":"Снимок Mac в ")+observationTime(readAt)].filter(Boolean).join(" · ");
     if (!peer.observations.includes(observation)) peer.observations.push(observation);
   }
   devices.push(...Array.from(neighbors.values()).sort((a,b)=>a.id.localeCompare(b.id)));
@@ -1002,7 +1035,7 @@ function lanBoard() {
     const previous=neighborProbes.get(peer.id);
     const manual=previous?.host===peer.pingHost ? previous : null;
     const automatic=automaticProbes.get(peer.pingHost);
-    peer.probe=automatic && !manual?.busy && automatic.at>(manual?.at ?? 0) ? automatic : manual;
+    peer.probe=latestNeighborProbe(manual,automatic);
     if (peer.probe?.outcome==="noReply") {
       peer.noReply=true;
       peer.caption="Нет ответа на ping";
@@ -1023,8 +1056,10 @@ function lanBoard() {
   const lastChecks=new Map(neighborProbes);
   for (const [host,probe] of automaticProbes) {
     const known=knownPingPeers.get(host);
-    if (known && probe.at>(lastChecks.get(known.id)?.at ?? 0)) {
-      lastChecks.set(known.id,{...probe,name:known.name});
+    if (!known) continue;
+    const manual=lastChecks.get(known.id);
+    if (manual?.host===host || probe.at>(manual?.at ?? 0)) {
+      lastChecks.set(known.id,{...latestNeighborProbe(manual?.host===host?manual:null,probe),name:known.name});
     }
   }
   for (const [id,probe] of lastChecks) {
@@ -1039,12 +1074,16 @@ function lanBoard() {
     return a && b ? [{...link,name:a.name+" — "+b.name,state:true,kind:"lldp"}] : [];
   });
   const confirmed = new Set(cables.map(link=>cableKey(link.a,link.b)));
+  const forwarding=new Map();
   for (const entry of hardware.forwarding ?? []) {
     const bridge = byID.get(entry.device), peer = chassis.get(entry.mac);
     if (!bridge || !peer || bridge===peer || confirmed.has(cableKey(bridge.id,peer.id))) continue;
-    cables.push({id:"forwarding:"+cableKey(bridge.id,entry.mac),a:bridge.id,b:peer.id,
-      name:bridge.name+" → "+peer.name,ports:["Порт моста "+entry.port],mac:entry.mac,state:true,kind:"forwarding"});
+    const id="forwarding:"+cableKey(bridge.id,entry.mac);
+    if ((forwarding.get(id)?.checkedAt ?? "")>(entry.checkedAt ?? "")) continue;
+    forwarding.set(id,{...entry,id,a:bridge.id,b:peer.id,
+      name:bridge.name+" → "+peer.name,ports:["Порт моста "+entry.port],state:true,kind:"forwarding"});
   }
+  cables.push(...forwarding.values());
   if (equipmentOnly.checked) {
     const attached = new Set(cables.flatMap(link=>[link.a,link.b]));
     return {devices:devices.filter(device=>device.equipment || attached.has(device.id)),cables};
@@ -1142,6 +1181,12 @@ function layoutLive() {
 }
 new ResizeObserver(layoutLive).observe(liveScroll);
 
+function liveLinkDescription(item,isLima) {
+  if (isLima) return item.state?"Связь активна на обоих портах":"Связь по кабелю отсутствует";
+  return {route:"IP-маршрут через шлюз",neighbor:"Запись о соседе из ARP или NDP",lldp:"Соседство по LLDP",
+    forwarding:"Коммутатор видел MAC за этим портом"}[item.kind];
+}
+
 function renderLive() {
   const isLima=liveSource==="lima";
   byId("live-description").textContent = isLima
@@ -1153,7 +1198,7 @@ function renderLive() {
   byId("live-diagnostics").hidden = !isLima;
   byId("live-route-key").hidden = !isLima;
   byId("live-down-key").hidden = !isLima;
-  byId("live-cable-key").lastElementChild.textContent=isLima?"Подтверждённая связь":"Кабель по LLDP";
+  byId("live-cable-key").lastElementChild.textContent=isLima?"Подтверждённая связь":"Соседство по LLDP";
   byId("lan-route-key").hidden=isLima || equipmentOnly.checked;
   byId("lan-neighbor-key").hidden=isLima || equipmentOnly.checked;
   byId("lan-forwarding-key").hidden=isLima || !liveBoard.cables.some(cable=>cable.kind==="forwarding");
@@ -1179,18 +1224,28 @@ function renderLive() {
       counted(byKind("neighbor"),{one:"запись о соседе",few:"записи о соседях",many:"записей о соседях"})]),
       ...physicalCounts].join(" · ");
   byId("live-counts").textContent = checkedAt ? total+" · "+counts : "Ожидание данных";
-  byId("live-updated").textContent = checkedAt ? "Обновлено "+new Date(checkedAt).toLocaleTimeString("ru-RU") : "";
+  const pollingError=!isLima && hardware.error;
+  const updated=byId("live-updated");
+  updated.classList.toggle("failed",Boolean(pollingError));
+  const snapshotTime=checkedAt ? (isLima?"Обновлено ":"Снимок Mac в ")+observationTime(checkedAt) : "";
+  updated.textContent=pollingError ? ["Опрос Mac не удался. "+pollingError,
+    checkedAt && "Последний успешный снимок в "+observationTime(checkedAt)].filter(Boolean).join(" · ") : snapshotTime;
   const observation = isLima ? live?.error : hardware.error;
   const path=live?.route;
   byId("live-route").textContent = path ? path.nodes.map(liveNodeName).join(" → ") : "Путь до HTTP-сервиса не подтверждён.";
-  byId("live-probe").textContent = labBusy ? "Выполняется команда стенда…" : observation ||
+  byId("live-probe").textContent = observation ||
     (live?.probe ? "HTTP · "+(live.probe.ok ? "ответ за "+live.probe.elapsed_ms+" мс" : live.probe.error) : "Ожидание HTTP-пробы.");
+  const actionStatus=byId("lab-action-status");
+  const actionMessage=isLima?labActionStatus:"";
+  if (actionStatus.textContent!==actionMessage) actionStatus.textContent=actionMessage;
   renderEvents("live",byId("live-events"));
 
-  const structure = JSON.stringify([liveSource,liveBoard.devices.map(item=>[item.id,item.name,item.caption]),
+  const structure = JSON.stringify([liveSource,liveBoard.devices.map(item=>[item.id,item.name]),
     liveBoard.cables.map(item=>[item.id,item.name,item.ports])]);
+  let focused;
   if (structure!==boardStructure) {
     boardStructure=structure;
+    focused=[...liveControls].find(([,button])=>button===document.activeElement)?.[0];
     liveControls.clear();
     const graph=document.createDocumentFragment();
     const choices=document.createDocumentFragment();
@@ -1206,12 +1261,10 @@ function renderLive() {
         const button=document.createElement("button");
         button.type="button";
         button.className=item.kind ? kind+" "+item.kind : kind;
-        button.setAttribute("aria-label",label);
         button.title=label;
         if (kind==="node") {
           const name=document.createElement("strong"),caption=document.createElement("small");
           name.textContent=item.name;
-          caption.textContent=item.caption;
           button.append(name,caption);
         }
         button.addEventListener("click",()=>{selectedLive[liveSource]=item.id;renderLive();});
@@ -1242,8 +1295,13 @@ function renderLive() {
     button.classList.toggle("no-reply",!!item.noReply);
     button.classList.toggle("selected",item===selectedItem);
     button.setAttribute("aria-pressed",String(item===selectedItem));
-    if (!("a" in item)) button.setAttribute("aria-label",item.noReply ? item.name+" · нет ответа на ping" : item.name);
+    const link="a" in item;
+    const description=link ? liveLinkDescription(item,isLima)
+      : isLima && item.state===false ? item.isolated?"Изолирован":"Остановлен" : item.caption;
+    if (!link && button.lastElementChild.textContent!==description) button.lastElementChild.textContent=description;
+    button.setAttribute("aria-label",[button.title,description].filter(Boolean).join(" · "));
   }
+  if (focused) (liveControls.get(focused) ?? (items.length?livePicker:byId("refresh-live"))).focus({preventScroll:true});
   if (!items.length) {
     const empty=document.createElement("p");
     empty.className="live-empty";
@@ -1254,13 +1312,11 @@ function renderLive() {
     liveDiagram.replaceChildren(empty);
   }
   byId("live-selection").textContent=selectedItem?.name ?? "Сведения об элементе";
-  byId("live-selection-state").textContent=selectedItem
-    ? cable ? isLima ? (selectedItem.state?"Связь активна на обоих портах":"Связь по кабелю отсутствует")
-      : {route:"Маршрут через шлюз из таблицы Mac",neighbor:"Запись о соседе в таблице Mac",lldp:"Пара портов подтверждена LLDP",
-        forwarding:"Коммутатор видел MAC за этим портом"}[selectedItem.kind]
-      : selectedItem.detail
+  const panelStatus=byId("live-selection-state");
+  const description=selectedItem ? cable?liveLinkDescription(selectedItem,isLima):selectedItem.detail
     : "Нажми на устройство или кабель на карте.";
-  byId("live-selection-state").classList.toggle("failed",!!selectedItem?.noReply);
+  if (panelStatus.textContent!==description) panelStatus.textContent=description;
+  panelStatus.classList.toggle("failed",!!selectedItem?.noReply);
   const rows = selectedItem ? liveDetails(selectedItem,cable,isLima) : [];
   const details=byId("live-ports");
   const detailsSignature=JSON.stringify(rows);
@@ -1305,19 +1361,23 @@ function liveDetails(item,cable,isLima) {
   if (item.evidence) return [["Интерфейс Mac",item.interface],...item.evidence.map(info=>[
     item.kind==="route" ? "Следующий узел" : info.source,
     [info.host,item.kind==="neighbor" && neighborEvidence[info.reachability]].filter(Boolean).join(" · ")
-  ])];
-  if (item.kind==="forwarding") return [["Наблюдение BRIDGE-MIB",item.ports[0]],["MAC",item.mac]];
-  if (cable) return item.ports.map((port,index)=>{
+  ]),...(hardwareCheckedAt?[["Снимок Mac",observationTime(hardwareCheckedAt)]]:[])];
+  if (item.kind==="forwarding") return [["Наблюдение BRIDGE-MIB",item.ports[0]],["MAC",item.mac],
+    ...(item.source?[["Источник SNMP",item.source]]:[]),
+    ...(item.checkedAt?[["Опрос коммутатора",observationTime(item.checkedAt)]]:[])];
+  if (cable) return [...item.ports.map((port,index)=>{
     const host=liveBoard.devices.find(device=>device.id===(index===0?item.a:item.b));
     return [host.name,port];
-  });
+  }),...(item.source?[["Источник LLDP по SNMP",item.source]]:[]),
+  ...(item.checkedAt?[["Опрос оборудования",observationTime(item.checkedAt)]]:[])];
   return [...(item.host ? [[item.equipment && item.managementHost ? "IPv4 управления" : "Адрес",item.host]] : []),
     ...(item.role ? [["Роль по LLDP",item.role]] : []),...(item.mac ? [["MAC",item.mac]] : []),
     ...(item.model ? [["Модель по Bonjour",item.model]] : []),
     ...(item.macPrefix ? [["OUI / префикс IEEE",formatMACPrefix(item.macPrefix,item.macRegistry)]] : []),
     ...(macVendorLabel(item) ? [["Производитель",macVendorLabel(item)]] : []),
-    ...(item.probe && !item.probe.busy ? [[(item.probe.automatic ? "Автопроверка" : "Проверка")+" · "+
-      new Date(item.probe.checkedAt).toLocaleTimeString("ru-RU"),item.probe.detail]] : []),
+    ...(item.probe?.checkedAt && !item.probe.busy ? [[(item.probe.automatic ? "Автопроверка ping" : "Проверка ping")+" · "+
+      observationTime(item.probe.checkedAt),item.probe.detail]] : []),
+    ...(item.probe?.lastReplyAt ? [["Последний ответ на ping",new Date(item.probe.lastReplyAt).toLocaleString("ru-RU")]] : []),
     ...(item.observations ?? []).map(entry=>["Наблюдение",entry]),
     ...liveBoard.cables.filter(link=>link.a===item.id || link.b===item.id).map(link=>{
       const side=link.a===item.id ? 0 : 1;
@@ -1378,8 +1438,10 @@ function lanProbeRows() {
   }
   const checks = new Map(automaticProbes);
   for (const probe of neighborProbes.values()) {
-    if (!probe.host || !probe.checkedAt || probe.busy || probe.checkedAt < (checks.get(probe.host)?.checkedAt ?? 0)) continue;
-    checks.set(probe.host,probe);
+    if (!probe.host || !probe.checkedAt || probe.busy) continue;
+    const previous=checks.get(probe.host);
+    const latest=probe.checkedAt>=(previous?.checkedAt ?? 0)?probe:previous;
+    checks.set(probe.host,{...latest,lastReplyAt:Math.max(probe.lastReplyAt ?? 0,previous?.lastReplyAt ?? 0)});
   }
   const rows = new Map([...visible,...checks]);
   return [...rows.entries()].sort(([a],[b])=>a.localeCompare(b,undefined,{numeric:true})).map(([host,probe])=>{
@@ -1389,7 +1451,8 @@ function lanProbeRows() {
     const identity=current || findIdentity(lastMACByHost.get(host));
     return {host,mac:identity?.mac,previousMAC:!!identity && (!current || current.stale),
       prefix:formatMACPrefix(identity?.macPrefix,identity?.macRegistry),vendor:macVendorLabel(identity),
-      name:names.get(host),model:models.get(host),outcome:probe.outcome,detail:probe.detail};
+      name:names.get(host),model:models.get(host),outcome:probe.outcome,detail:probe.detail,
+      checkedAt:probe.checkedAt,lastReplyAt:probe.lastReplyAt};
   });
 }
 function renderLANProbes() {
@@ -1400,7 +1463,7 @@ function renderLANProbes() {
   const signature=JSON.stringify(records);
   if (signature===body.dataset.records) return;
   body.dataset.records=signature;
-  body.replaceChildren(...records.map(({host,mac,previousMAC,prefix,vendor,name,model,outcome,detail})=>{
+  body.replaceChildren(...records.map(({host,mac,previousMAC,prefix,vendor,name,model,outcome,detail,checkedAt,lastReplyAt})=>{
     const row=document.createElement("tr");
     row.classList.toggle("failed",outcome==="noReply");
     for (const text of [host,mac || "—",prefix || "—",vendor || "—",name || "—",detail || "—"]) {
@@ -1415,6 +1478,12 @@ function renderLANProbes() {
       const note=document.createElement("small");
       note.textContent=model;
       row.cells[4].append(note);
+    }
+    if (checkedAt) {
+      const note=document.createElement("small");
+      note.textContent="Проверка в "+observationTime(checkedAt);
+      if (lastReplyAt && outcome==="noReply") note.textContent+=" · Последний ответ "+new Date(lastReplyAt).toLocaleString("ru-RU");
+      row.cells[5].append(note);
     }
     return row;
   }));
@@ -1490,26 +1559,65 @@ byId("configure-peer").addEventListener("click",()=>{
 async function labAction(action,data,message) {
   if (labBusy) return;
   labBusy=true;
+  labActionStatus="Выполняется команда стенда…";
   syncLive();
   render();
   const result=await nativeRequest(action,data);
-  appendEvent(result.error || message,"live");
-  labBusy=false;
-  syncLive();
+  if (result.error || result.ok!==true) {
+    labActionStatus="Не удалось применить команду. "+(result.error || "Стенд не подтвердил выполнение.");
+    labBusy=false;
+    appendEvent(labActionStatus,"live");
+    syncLive();
+    render();
+    return;
+  }
+  labActionStatus="Команда принята. Проверяю состояние стенда…";
   render();
+  const snapshot=await nativeRequest("snapshot");
+  updateLiveSnapshot(snapshot);
+  labActionStatus=labChangeConfirmed(action,data,snapshot)
+    ? message+". Проверено в "+observationTime(snapshot.checkedAt)+"."
+    : "Команда принята. "+(snapshot.error || "Нужное состояние стенда пока не подтверждено.");
+  appendEvent(labActionStatus,"live");
+  labBusy=false;
+  if (mode==="live" && liveSource==="lima") scheduleLiveRefresh(generation);
+  render();
+}
+function labChangeConfirmed(action,data,snapshot) {
+  if (!snapshot.checkedAt) return false;
+  if (action==="start") return Object.keys(nodes).every(node=>snapshot.nodes?.[node]===true);
+  if (action==="link") {
+    const ports=links[data.link].ports;
+    return data.state==="down" ? snapshot.adminPorts?.[ports[0]]===false
+      : ports.every(port=>snapshot.ports?.[port]===true);
+  }
+  const allPorts=Object.values(links).flatMap(link=>link.ports);
+  if (action==="restore") return allPorts.every(port=>snapshot.adminPorts?.[port]===true);
+  const expectedUp=data.state==="up";
+  return allPorts.filter(port=>port.startsWith(data.node+":"))
+    .every(port=>snapshot.adminPorts?.[port]===expectedUp);
+}
+
+function scheduleLiveRefresh(id) {
+  timer=setTimeout(()=>refresh(id),2000);
 }
 async function refresh(id) {
   liveRequest=id;
   byId("refresh-live").disabled=true;
+  let snapshot;
   try {
-    const next=mac ? await nativeRequest("snapshot") : await fetch("/api/live",{cache:"no-store"}).then(response=>response.json());
-    if (id!==generation) return;
-    live=next;
+    snapshot=mac ? await nativeRequest("snapshot") : await fetch("/api/live",{cache:"no-store"}).then(response=>response.json());
   } catch (_) {
-    if (id!==generation) return;
-    live={error:mac?"Приложение не получило данные стенда.":"Локальный сервер интерфейса недоступен."};
+    snapshot={error:mac?"Приложение не получило данные стенда.":"Локальный сервер интерфейса недоступен."};
   }
+  if (id!==generation) return;
   liveRequest=null;
+  updateLiveSnapshot(snapshot);
+  render();
+  scheduleLiveRefresh(id);
+}
+function updateLiveSnapshot(snapshot) {
+  live=snapshot;
   const signature=JSON.stringify([live.error,live.route,live.probe?.ok,
     Object.entries(live.nodes ?? {}).sort(),Object.entries(live.ports ?? {}).sort(),live.observedLinks]);
   if (signature!==lastLive) {
@@ -1517,12 +1625,11 @@ async function refresh(id) {
     appendEvent(live.error || path+" · "+(live.probe?.ok?"HTTP отвечает":"нет успешной HTTP-пробы"),"live");
     lastLive=signature;
   }
-  render();
-  timer=setTimeout(()=>refresh(id),2000);
 }
 function syncLive() {
   generation++;
   clearTimeout(timer);
+  liveRequest=null;
   if (mode==="live" && liveSource==="lima" && (mac || !document.hidden) && !labBusy) refresh(generation);
   if (mac && mode==="live" && liveSource==="cisco") nativeRequest("listDevices").then(showDevices);
   updateDiscovery();
@@ -1606,23 +1713,34 @@ function renderDevices() {
 byId("device-form").addEventListener("submit",async event=>{
   event.preventDefault();
   const form = event.target;
+  const addingCisco=mode==="live" && liveSource==="cisco";
   const button = form.querySelector("button");
   button.disabled = true;
   const result = await nativeRequest("addDevice",Object.fromEntries(new FormData(form)));
   if (showDevices(result)) {
     form.reset();
-    byId("device-feedback").textContent = "Устройство добавлено";
+    byId("device-feedback").textContent=addingCisco?"Коммутатор сохранён.":"Устройство добавлено.";
+    if (addingCisco && mode==="live" && liveSource==="cisco" && result.addedDevice) {
+      ciscoPicker.value=result.addedDevice;
+      resetCisco();
+      ciscoNotice="Коммутатор сохранён. Можно прочитать таблицу.";
+      ciscoConnections.open=false;
+      renderCisco();
+      byId("cisco-read").focus();
+    }
   }
   button.disabled = false;
 });
 
 const ciscoPicker=byId("cisco-switch");
 const ciscoFilter=byId("cisco-filter");
+const ciscoConnections=byId("cisco-connections");
 const ciscoPageSize=100;
 let ciscoReport=null;
 let ciscoPage=0;
-let ciscoBusy=false;
+let ciscoRequest=null;
 let ciscoError="";
+let ciscoNotice="";
 
 function renderCisco() {
   const prior=ciscoPicker.value;
@@ -1632,18 +1750,28 @@ function renderCisco() {
     ciscoPicker.options[index].value!==entry.value || ciscoPicker.options[index].text!==entry.text)) {
     ciscoPicker.replaceChildren(...options.map(entry=>new Option(entry.text,entry.value)));
     if (connections.some(device=>device.id===prior)) ciscoPicker.value=prior;
+    else if (prior) resetCisco();
   }
-  ciscoPicker.disabled=ciscoBusy || !connections.length;
-  byId("cisco-read").disabled=ciscoBusy || !ciscoPicker.value;
+  const hasSelection=Boolean(ciscoPicker.value);
+  byId("cisco-add-hint").hidden=hasSelection;
+  byId("cisco-add").hidden=hasSelection;
+  byId("cisco-picker-label").hidden=!hasSelection;
+  ciscoPicker.disabled=Boolean(ciscoRequest);
   const report=ciscoReport?.device===ciscoPicker.value ? ciscoReport.data : null;
+  const read=byId("cisco-read");
+  read.hidden=!hasSelection;
+  read.setAttribute("aria-disabled",String(Boolean(ciscoRequest)));
+  read.textContent=report?"Обновить таблицу":"Прочитать таблицу";
   const status=byId("cisco-status");
-  status.classList.toggle("failed",Boolean(ciscoError));
-  status.textContent=ciscoBusy ? "Читаю таблицу по SSH…" : ciscoError || (!connections.length ?
-    "Добавь коммутатор с SSH-логином в сохранённые подключения." : report ? "" : "Выбери коммутатор и прочитай таблицу.");
-  status.hidden=!status.textContent;
+  const reportTime=report && new Date(report.checkedAt).toLocaleString("ru-RU");
+  let message=ciscoError || ciscoNotice;
+  if (ciscoRequest) message="Читаю таблицу по SSH…";
+  else if (ciscoError && report) message=message+" Показаны данные от "+reportTime+".";
+  status.classList.toggle("failed",Boolean(ciscoError) && !ciscoRequest);
+  if (status.textContent!==message) status.textContent=message;
   byId("cisco-results").hidden=!report;
   if (!report) return;
-  const info=[report.devicePrompt,report.command,new Date(report.checkedAt).toLocaleString("ru-RU"),
+  const info=[report.devicePrompt,report.command,"Прочитано "+reportTime,
     counted(report.entries.length,{one:"запись",few:"записи",many:"записей"})];
   byId("cisco-evidence").textContent=info.join(" · ");
   byId("cisco-raw").textContent=report.raw;
@@ -1658,7 +1786,12 @@ function renderCisco() {
   warning.hidden=!warnings.length;
   warning.textContent=warnings.join(" ");
   const query=ciscoFilter.value.trim().toLowerCase();
-  const matches=report.entries.filter(row=>[row.vlan,row.mac,row.type,...row.ports].some(value=>value.toLowerCase().includes(query)));
+  const compactMAC=query.replace(/[.\s:-]/g,"");
+  const searchMAC=/^[a-f\d]{12}$/.test(compactMAC);
+  const matches=report.entries.filter(row=>searchMAC
+    ? row.mac.toLowerCase().replace(/[.:-]/g,"")===compactMAC
+    : [row.vlan,row.mac,row.type,...row.ports].some(value=>value.toLowerCase().includes(query)));
+  ciscoPage=Math.min(ciscoPage,Math.max(0,Math.ceil(matches.length/ciscoPageSize)-1));
   const start=ciscoPage*ciscoPageSize;
   const visible=matches.slice(start,start+ciscoPageSize);
   byId("cisco-empty").hidden=!report.recognized || Boolean(matches.length);
@@ -1674,33 +1807,44 @@ function renderCisco() {
     return element;
   }));
   byId("cisco-pages").hidden=matches.length<=ciscoPageSize;
-  byId("cisco-count").textContent=`${start+1}–${start+visible.length} из ${matches.length}`;
+  byId("cisco-count").textContent=visible.length?`${start+1}–${start+visible.length} из ${matches.length}`:"";
   byId("cisco-prev").disabled=ciscoPage===0;
   byId("cisco-next").disabled=start+visible.length>=matches.length;
 }
 
 function resetCisco(error="") {
   ciscoReport=null;
+  ciscoRequest=null;
   ciscoError=error;
+  ciscoNotice="";
   ciscoPage=0;
   ciscoFilter.value="";
 }
 
+byId("cisco-add").addEventListener("click",()=>{
+  ciscoConnections.open=true;
+  byId("device-form").elements.name.focus();
+});
 ciscoPicker.addEventListener("change",()=>{resetCisco();renderCisco();});
 ciscoFilter.addEventListener("input",()=>{ciscoPage=0;renderCisco();});
 byId("cisco-prev").addEventListener("click",()=>{ciscoPage--;renderCisco();});
 byId("cisco-next").addEventListener("click",()=>{ciscoPage++;renderCisco();});
 byId("cisco-read").addEventListener("click",async()=>{
   const device=ciscoPicker.value;
-  if (ciscoBusy || !device) return;
-  resetCisco();
-  ciscoBusy=true;
+  if (ciscoRequest || !device) return;
+  const request={device};
+  ciscoRequest=request;
+  ciscoError="";
+  ciscoNotice="";
   renderCisco();
   const result=await nativeRequest("ciscoMAC",{device});
-  ciscoBusy=false;
+  if (ciscoRequest!==request) return;
+  ciscoRequest=null;
   if (device===ciscoPicker.value) {
-    if (result.report) ciscoReport={device,data:result.report};
-    else ciscoError=result.error || "Ответ Cisco не получен.";
+    if (result.report) {
+      ciscoReport={device,data:result.report};
+      ciscoNotice=result.report.recognized?"Чтение завершено.":"Получен исходный ответ Cisco.";
+    } else ciscoError=result.error || "Ответ Cisco не получен.";
   }
   renderCisco();
 });
@@ -1727,7 +1871,8 @@ async function runLANSearch(id) {
   if (result.error) status.textContent=result.error;
   else {
     for (const check of result.results) {
-      automaticProbes.set(check.host,{...check,checkedAt:check.at,automatic:true});
+      const lastReplyAt=check.outcome==="reply" ? check.at : automaticProbes.get(check.host)?.lastReplyAt;
+      automaticProbes.set(check.host,{...check,checkedAt:check.at,lastReplyAt,automatic:true});
     }
     const replies=result.results.filter(check=>check.outcome==="reply").length;
     status.textContent="Проверено "+result.checked+" адресов · Ответили "+replies;
@@ -1747,10 +1892,12 @@ function updateLANSearch() {
 async function pollDiscovery(id) {
   const result=await nativeRequest("discover");
   if (id!==discoveryGeneration || !discoveryActive) return;
-  hardware.neighbors=result.neighbors ?? [];
-  hardware.dnsNames=result.dnsNames ?? {};
   hardware.error=result.error || "";
-  hardwareCheckedAt=new Date().toISOString();
+  if (!hardware.error) {
+    hardware.neighbors=result.neighbors ?? [];
+    hardware.dnsNames=result.dnsNames ?? {};
+    hardwareCheckedAt=new Date().toISOString();
+  }
   render();
   discoveryTimer=setTimeout(()=>pollDiscovery(id),4000);
 }
@@ -1784,7 +1931,6 @@ async function pollLLDP(id) {
       return row;
     }));
   }
-  hardwareCheckedAt=new Date().toISOString();
   render();
   lldpTimer=setTimeout(()=>pollLLDP(id),8000);
 }
@@ -1827,7 +1973,7 @@ window.netSwarmNetworkChanged=()=>{
   knownPingPeers.clear();
   lastMACByHost.clear();
   deviceResults.clear();
-  if (ciscoReport) resetCisco("Сеть Mac сменилась. Прочитай таблицу после подключения к стенду.");
+  if (ciscoReport || ciscoRequest) resetCisco("Сеть Mac сменилась. Прочитай таблицу после подключения к стенду.");
   if (mode==="live" && liveSource==="cisco") renderCisco();
   if (defenderSource==="lan") {
     defenderSource="";
@@ -2652,6 +2798,10 @@ function renderUpkeep(result) {
   byId("upkeep-recovery").textContent=recovery ? upkeepRecovery[recovery.state] || "Неизвестно" : "Только наблюдение";
   byId("upkeep-restart").textContent=upkeepTime(recovery?.attempted_at);
   upkeepNote("upkeep-recovery-error",typeof recovery?.error==="string" ? recovery.error : "");
+  upkeepNote("upkeep-recovery-evidence",[
+    Number.isInteger(recovery?.failures) && recovery.failures>0 && "Неудачных проб подряд — "+recovery.failures,
+    Number.isFinite(recovery?.confirmed_at) && "Последнее подтверждение ответа "+upkeepTime(recovery.confirmed_at)
+  ].filter(Boolean).join(" · "));
 }
 
 async function refreshUpkeep(action="upkeepStatus") {

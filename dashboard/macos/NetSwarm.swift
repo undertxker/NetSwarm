@@ -197,6 +197,7 @@ struct LLDPReport {
     let nodes: [[String: String]]
     let links: [[String: Any]]
     let forwarding: [[String: String]]
+    let checkedAt: String?
     let error: String?
 }
 
@@ -228,7 +229,8 @@ enum LLDP {
             let forwarding = (try? walk(forwardingRoot, timeout: 3)) ?? ""
             return try parse(output, host: source.host, forwarding: forwarding)
         } catch {
-            return LLDPReport(host: source.host, nodes: [], links: [], forwarding: [], error: error.localizedDescription)
+            return LLDPReport(host: source.host, nodes: [], links: [], forwarding: [],
+                              checkedAt: nil, error: error.localizedDescription)
         }
     }
 
@@ -348,16 +350,25 @@ enum LLDP {
             links.append(["a": localID, "b": remoteID, "ports": [localPort, remotePort]])
         }
         return LLDPReport(host: host, nodes: nodes, links: links,
-                          forwarding: learnedMACs(forwarding, device: localID), error: nil)
+                          forwarding: learnedMACs(forwarding, device: localID),
+                          checkedAt: ISO8601DateFormatter().string(from: Date()), error: nil)
     }
 
     static func topology(_ reports: [LLDPReport]) -> [String: Any] {
         var nodes: [String: [String: String]] = [:]
         var cables: [String: [String: Any]] = [:]
+        var forwarding: [[String: String]] = []
         var sources: [[String: String]] = []
         for report in reports {
             sources.append(["host": report.host, "status": report.error ??
                 "Связей LLDP: \(report.links.count) · MAC в таблице моста: \(report.forwarding.count)"])
+            guard let checkedAt = report.checkedAt else { continue }
+            forwarding.append(contentsOf: report.forwarding.map { row in
+                var entry = row
+                entry["source"] = report.host
+                entry["checkedAt"] = checkedAt
+                return entry
+            })
             for node in report.nodes {
                 guard let id = node["id"] else { continue }
                 let existing = nodes[id] ?? [:]
@@ -371,12 +382,16 @@ enum LLDP {
                 let ordered = a < b ? [a, ports[0], b, ports[1]] : [b, ports[1], a, ports[0]]
                 guard let encoded = try? JSONEncoder().encode(ordered) else { continue }
                 let id = "lldp-cable:" + String(decoding: encoded, as: UTF8.self)
-                cables[id] = ["id": id, "a": ordered[0], "b": ordered[2], "ports": [ordered[1], ordered[3]]]
+                let lastReading = cables[id]?["checkedAt"] as? String ?? ""
+                if checkedAt >= lastReading {
+                    cables[id] = ["id": id, "a": ordered[0], "b": ordered[2], "ports": [ordered[1], ordered[3]],
+                                  "source": report.host, "checkedAt": checkedAt]
+                }
             }
         }
         return ["nodes": nodes.keys.sorted().compactMap { nodes[$0] },
                 "links": cables.keys.sorted().compactMap { cables[$0] },
-                "forwarding": reports.flatMap(\.forwarding), "sources": sources]
+                "forwarding": forwarding, "sources": sources]
     }
 }
 
@@ -623,6 +638,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         window.center()
         window.makeKeyAndOrderFront(nil)
         web.loadFileURL(html, allowingReadAccessTo: html)
+        monitorNetwork()
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -796,7 +812,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             guard device.isValid else {
                 throw OperationError("Проверь имя, IP или DNS-адрес, SSH-логин и порт от 1 до 65535.")
             }
-            try saveDevices(devices + [device], id: id)
+            try saveDevices(devices + [device], id: id, added: device.id)
         case "removeDevice", "ping", "ssh", "web":
             guard let value = data["device"] as? String, let key = UUID(uuidString: value),
                   let device = devices.first(where: { $0.id == key }) else {
@@ -1757,12 +1773,14 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         try JSONSerialization.jsonObject(with: JSONEncoder().encode(entries))
     }
 
-    private func saveDevices(_ entries: [Device], id: String) throws {
+    private func saveDevices(_ entries: [Device], id: String, added: UUID? = nil) throws {
         let encoded = try JSONEncoder().encode(entries)
         let json = try JSONSerialization.jsonObject(with: encoded)
         UserDefaults.standard.set(encoded, forKey: deviceKey)
         devices = entries
-        reply(id, ["devices": json])
+        var result = ["devices": json]
+        result["addedDevice"] = added?.uuidString
+        reply(id, result)
     }
 
     private func openTerminal(_ executable: URL, arguments: [String], limaHome: URL? = nil, id: String) throws {
