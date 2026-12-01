@@ -128,6 +128,9 @@ h3 {font-size:15px}
 .editor-result {overflow-wrap:anywhere}
 .live-heading {display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
 .live-heading .mode {margin-top:4px}
+.live-stand-heading {row-gap:8px}
+.live-stand-heading .mode button {font-weight:650}
+.live-stand-heading .sub {flex:0 0 100%;margin:0}
 .live-scroll {overflow:auto;max-height:590px;margin:0 -2px;padding:2px}
 .live-diagram {height:auto;min-height:228px}
 .live-diagram .node {min-width:92px;max-width:130px;padding:7px 9px;display:block;overflow:hidden}
@@ -277,13 +280,14 @@ h3 {font-size:15px}
   </section>
 </main>
 <main id="live-page" hidden>
-  <div class="live-heading">
-    <div><h1>Сетевой стенд</h1><p class="sub" id="live-description"></p></div>
+  <div class="live-heading live-stand-heading">
+    <h1>Сетевой стенд</h1>
     <div class="mode" role="group" aria-label="Источник топологии">
       <button type="button" data-live-source="lima" aria-pressed="true">Стенд Lima</button>
       <button type="button" data-live-source="lan" aria-pressed="false" hidden>Локальная сеть Mac</button>
       <button type="button" data-live-source="cisco" aria-pressed="false" hidden>Cisco</button>
     </div>
+    <p class="sub" id="live-description"></p>
   </div>
   <div id="live-network">
   <div class="bar">
