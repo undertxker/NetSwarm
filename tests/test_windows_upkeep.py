@@ -18,12 +18,14 @@ class WindowsUpkeepTests(unittest.TestCase):
         fields = windows_tasks.installation_fields(
             PureWindowsPath(r"C:\Net Lab\Agent"), InstalledWindowsPath(r"C:\Program Files\Python\python.exe"),
             PureWindowsPath(r"C:\User Data\Upkeep"), "0.0.0.0", 18080,
+            ["--wire-profile", r"C:\Net Lab\Profiles\pc-a.json"],
         )
         self.assertEqual(fields["NETSWARM_PY"], r"C:\Program Files\Python\pythonw.exe")
         self.assertEqual(fields["NETSWARM_DEMO_ARGS"],
                          r'-B "C:\Net Lab\Agent\probe.py" serve --bind 0.0.0.0 --port 18080')
         self.assertEqual(fields["NETSWARM_AGENT_ARGS"], r'-B "C:\Net Lab\Agent\upkeep.py" run '
-                         r'--state-dir "C:\User Data\Upkeep" --port 18080 --restart-windows-demo')
+                         r'--state-dir "C:\User Data\Upkeep" --port 18080 --restart-windows-demo '
+                         r'--wire-profile "C:\Net Lab\Profiles\pc-a.json"')
 
     @patch("windows_tasks.run")
     def test_windows_recovery_uses_the_fixed_demo_task_after_three_failures(self, run):

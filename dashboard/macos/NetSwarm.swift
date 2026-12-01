@@ -578,6 +578,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private var agentReport: Data?
     private var agentBusy = false
     private var upkeepSnapshots: [URL] = []
+    private var upkeepProfile: URL?
+    private let upkeepProfileKey = "netSwarmUpkeepProfile"
     private let upkeepQueue = DispatchQueue(label: "ru.netswarm.upkeep-status", qos: .utility)
     private var defenderFile: URL?
     private var defenderReport: [String: Any]?
@@ -588,6 +590,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private var dashboard: URL!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let path = UserDefaults.standard.string(forKey: upkeepProfileKey) {
+            upkeepProfile = URL(fileURLWithPath: path)
+        }
         if let saved = UserDefaults.standard.data(forKey: deviceKey),
            let decoded = try? JSONDecoder().decode([Device].self, from: saved) {
             devices = decoded.filter(\.isValid)
@@ -684,11 +689,16 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             reply(id, ["devices": try encodedDevices(devices)])
         case "agentSetup":
             reply(id, agentSetup())
-        case "upkeepStatus", "upkeepLocal", "upkeepPick":
+        case "upkeepStatus", "upkeepLocal", "upkeepPick", "upkeepConnect":
             if action == "upkeepPick" {
                 chooseUpkeepSnapshot(id: id)
+            } else if action == "upkeepConnect" {
+                chooseUpkeepProfile(id: id)
             } else {
-                if action == "upkeepLocal" { upkeepSnapshots.removeAll() }
+                if action == "upkeepLocal" {
+                    upkeepSnapshots.removeAll()
+                    setUpkeepProfile(nil)
+                }
                 readUpkeepStatus(id: id)
             }
         case "defenderProfile":
@@ -836,20 +846,73 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 return
             }
             upkeepSnapshots = panel.urls
+            setUpkeepProfile(nil)
+            readUpkeepStatus(id: id)
+        }
+    }
+
+    private func setUpkeepProfile(_ profile: URL?) {
+        upkeepProfile = profile
+        UserDefaults.standard.set(profile?.path, forKey: upkeepProfileKey)
+    }
+
+    private func chooseUpkeepProfile(id: String) {
+        let panel = NSOpenPanel()
+        panel.message = "Выбери профиль наблюдателя mac.json для узла обмена NetSwarm."
+        panel.allowedContentTypes = [.json]
+        panel.directoryURL = upkeepProfile?.deletingLastPathComponent()
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            guard response == .OK, let profile = panel.url else {
+                reply(id, ["cancelled": true])
+                return
+            }
+            setUpkeepProfile(profile)
             readUpkeepStatus(id: id)
         }
     }
 
     private func readUpkeepStatus(id: String) {
+        let profile = upkeepProfile
         let selected = upkeepSnapshots
         let local = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/NetSwarm/Upkeep/status.json")
         upkeepQueue.async { [weak self] in
             guard let self else { return }
+            if let profile {
+                reply(id, upkeepNetwork(profile: profile))
+                return
+            }
             let files = selected.isEmpty ? [local] : selected
             let records = files.map { self.upkeepRecord(file: $0, name: selected.isEmpty ? "Этот Mac" : $0.lastPathComponent) }
             reply(id, ["records": records, "local": selected.isEmpty])
         }
+    }
+
+    private func upkeepNetwork(profile: URL) -> [String: Any] {
+        var result: [String: Any] = ["network": true, "local": false]
+        do {
+            guard let script = Bundle.main.url(forResource: "netwire", withExtension: "py") else {
+                throw OperationError("NetSwarm не нашёл модуль обмена.")
+            }
+            let output = try runCommand(URL(fileURLWithPath: "/usr/bin/python3"),
+                                        ["-B", script.path, "observe", "--profile", profile.path], timeout: 11)
+            guard output.status == 0 else {
+                let detail = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw OperationError(detail.isEmpty ? "Узел обмена не ответил." : String(detail.suffix(500)))
+            }
+            guard let report = try JSONSerialization.jsonObject(with: output.stdout) as? [String: Any],
+                  let records = report["records"] as? [[String: Any]],
+                  let timeline = report["timeline"] as? [[String: Any]], let relay = report["relay"] as? String else {
+                throw OperationError("Узел обмена вернул неполное состояние.")
+            }
+            result["records"] = records
+            result["timeline"] = timeline
+            result["relay"] = relay
+        } catch {
+            result["error"] = "Обмен недоступен. \(error.localizedDescription)"
+        }
+        return result
     }
 
     private func upkeepRecord(file: URL, name: String) -> [String: Any] {

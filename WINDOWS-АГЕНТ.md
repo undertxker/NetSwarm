@@ -4,17 +4,19 @@
 
 ## Установка на первый ПК
 
-Скопируй `NetSwarm-Agent-Windows-preview.1.zip` в папку загрузок. Открой PowerShell от имени пользователя, под которым должен работать агент. Для команд нужен [Python для Windows](https://www.python.org/downloads/windows/) версии 3.9 или новее. Если команда `py` отсутствует, проверь `python --version` и используй `python` вместо `py -3`.
+Скопируй `NetSwarm-Agent-v0.10.0.zip` в папку загрузок. Открой PowerShell от имени пользователя, под которым должен работать агент. Для команд нужен [Python для Windows](https://www.python.org/downloads/windows/) версии 3.9 или новее. Если команда `py` отсутствует, проверь `python --version` и используй `python` вместо `py -3`.
 
 ```powershell
 $agent = Join-Path $env:LOCALAPPDATA 'NetSwarm\Agent'
-Expand-Archive -LiteralPath "$HOME\Downloads\NetSwarm-Agent-Windows-preview.1.zip" -DestinationPath $agent
+Expand-Archive -LiteralPath "$HOME\Downloads\NetSwarm-Agent-v0.10.0.zip" -DestinationPath $agent
 Set-Location $agent
 py -3 upkeep.py windows-install --lan
 py -3 upkeep.py status
 ```
 
 `--lan` включает приём запросов к тестовому сервису на TCP-порту 18080 из сети. Для полностью локального прогона запусти установку без `--lan`. Оставь файлы в этом каталоге до удаления задач. Если в системе уже есть задачи с этими именами, установка сообщит об этом. Диагностику запуска можно посмотреть командой `Get-ScheduledTaskInfo -TaskName NetSwarm-Upkeep`.
+
+Чтобы агент участвовал в живом обмене, при установке добавь `--wire-profile .pc-a.json` с его профилем. Для повторной установки останови и удали предыдущие задачи командой `windows-remove`. Первое подтверждение установки проверяет локальную службу. Состояние подключения к узлу обмена затем видно в поле exchange команды status. [Настройка узла обмена](ПРОТОКОЛ.md)
 
 ## Независимая проверка с Mac
 
@@ -29,6 +31,8 @@ New-NetFirewallRule -Name 'NetSwarm-Demo-Mac' -DisplayName 'NetSwarm HTTP test f
 ```
 
 Установщик задачи агента сам брандмауэр не меняет. [Параметры правила Windows Firewall](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule)
+
+Для взаимной проверки разреши тестовый порт также с IPv4 назначенного проверяющего агента. В правиле выше можно указать два известных адреса через запятую в параметре RemoteAddress.
 
 ## Проверка отказа
 

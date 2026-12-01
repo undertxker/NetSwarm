@@ -179,6 +179,11 @@ h3 {font-size:15px}
 #upkeep-cards dl {grid-template-columns:minmax(0,2fr) minmax(0,3fr);align-items:start}
 #upkeep-select-label {display:grid;gap:5px;min-width:0}
 #upkeep-select {max-width:100%}
+#upkeep-timeline {margin-top:14px}
+#upkeep-timeline h2 {margin:0 0 8px}
+#upkeep-timeline-list {list-style:none;margin:0;padding:0;display:grid;gap:6px}
+#upkeep-timeline-list li {display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+#upkeep-timeline-list time {min-width:72px;color:var(--mute);font-variant-numeric:tabular-nums}
 .agent-issues {margin:8px 0 15px;padding-left:22px}
 .defender-toolbar {align-items:center}
 .defender-toolbar p {margin:0}
@@ -565,6 +570,7 @@ h3 {font-size:15px}
       </label>
       <div class="agent-actions">
         <button type="button" class="button" id="upkeep-local" hidden>Этот Mac</button>
+        <button type="button" class="button" id="upkeep-connect">Подключить обмен…</button>
         <button type="button" class="button" id="upkeep-pick">Открыть файлы состояния…</button>
       </div>
     </div>
@@ -593,6 +599,11 @@ h3 {font-size:15px}
         <p class="meta" id="upkeep-recovery-error" hidden></p>
       </section>
     </div>
+    <section class="surface agent-card" id="upkeep-timeline" aria-labelledby="upkeep-timeline-title" hidden>
+      <h2 id="upkeep-timeline-title">Обмен между агентами</h2>
+      <p class="meta" id="upkeep-timeline-empty">Событий пока нет.</p>
+      <ul id="upkeep-timeline-list"></ul>
+    </section>
   </section>
   <section id="agent-duel" aria-label="Поединок" hidden>
     <label class="duel-picker">Запись партии
@@ -621,7 +632,7 @@ function nativeRequest(action, data={}) {
   const id = String(++requestNumber);
   return new Promise(resolve => {
     const timeout=action==="start" ? 170000 : action==="searchLAN" || action==="agentRun" ? 120000 : 65000;
-    const modalActions=["agentPick","agentSave","upkeepPick","defenderPick","defenderRouter","defenderApply","defenderRollback","defenderSave","defenderSaveHTML"];
+    const modalActions=["agentPick","agentSave","upkeepPick","upkeepConnect","defenderPick","defenderRouter","defenderApply","defenderRollback","defenderSave","defenderSaveHTML"];
     const timer = modalActions.includes(action) ? null : setTimeout(() => {
       requests.delete(id);
       resolve({error:"Приложение не получило ответ вовремя."});
@@ -2384,6 +2395,11 @@ const upkeepRecovery={monitoring:"Наблюдение",measurement_unavailable:
   detecting:"Подтверждаем отказ",requesting:"Запрошен перезапуск",verifying:"Проверяем ответ после перезапуска",
   cooldown:"Пауза между попытками",exhausted:"Лимит попыток исчерпан",restart_failed:"Запрос перезапуска завершился ошибкой",
   recovered:"Ответ после перезапуска подтверждён",restored:"Сервис снова отвечает"};
+const upkeepEvent={service_available:"Локальная проба успешна",service_unavailable:"Локальная проба не прошла",
+  restart_requested:"Запрошен перезапуск службы",restart_failed:"Ошибка перезапуска",recovery_confirmed:"Восстановление подтверждено",
+  check_request:"Запрошена проверка с другого ПК",check_result:"Результат проверки"};
+const upkeepOutcome={reachable:"сервис отвечает",unreachable:"сервис не ответил",unknown:"недостаточно данных",
+  rate_limited:"проверка пропущена из-за частых запросов"};
 let upkeepTimer=null;
 let upkeepPending=0;
 let upkeepRequest=0;
@@ -2399,12 +2415,38 @@ function upkeepNote(id, message) {
   element.textContent=message;
 }
 
+function renderUpkeepTimeline(result) {
+  const section=byId("upkeep-timeline");
+  section.hidden=!result.network || Boolean(result.error);
+  if (section.hidden) return;
+  const events=result.timeline || [];
+  byId("upkeep-timeline-empty").hidden=events.length>0;
+  const rows=events.map(event=>{
+    const row=document.createElement("li");
+    const time=document.createElement("time");
+    if (Number.isFinite(event.at)) {
+      const stamp=new Date(event.at*1000);
+      time.dateTime=stamp.toISOString();
+      time.textContent=stamp.toLocaleTimeString("ru-RU");
+    }
+    const text=document.createElement("span");
+    const source=event.to ? `${event.source} → ${event.to}` : event.source;
+    const outcome=upkeepOutcome[event.outcome];
+    const delayed=event.received_at-event.at>=3 ? ` · доставлено ${new Date(event.received_at*1000).toLocaleTimeString("ru-RU")}` : "";
+    text.textContent=`${source} · ${upkeepEvent[event.kind] || "Событие"}${outcome ? ` · ${outcome}` : ""}${delayed}`;
+    row.append(time,text);
+    return row;
+  });
+  byId("upkeep-timeline-list").replaceChildren(...rows);
+}
+
 function renderUpkeep(result) {
   const records=result.records || [];
   const selector=byId("upkeep-select");
   const selected=selector.value;
   const options=records.map(record=>({value:record.source,
-    text:record.snapshot?.device ? `${record.snapshot.device} · ${record.source}` : record.source}));
+    text:record.snapshot?.device && record.snapshot.device!==record.source ?
+      `${record.snapshot.device} · ${record.source}` : record.source}));
   if (selector.options.length!==options.length || options.some((item,index)=>
     selector.options[index].value!==item.value || selector.options[index].text!==item.text)) {
     selector.replaceChildren(...options.map(item=>new Option(item.text,item.value)));
@@ -2413,10 +2455,13 @@ function renderUpkeep(result) {
   byId("upkeep-select-label").hidden=records.length<=1;
   const record=records.find(item=>item.source===selector.value);
   const data=record?.snapshot;
-  byId("upkeep-source").textContent=record?.source || "Агент";
+  byId("upkeep-source").textContent=result.network ? (result.relay ? `Узел обмена · ${result.relay}` : "Обмен NetSwarm") :
+    record?.source || "Агент";
   byId("upkeep-device").textContent=data?.device || "Агент на устройстве";
   byId("upkeep-local").hidden=result.local!==false;
+  byId("upkeep-connect").textContent=result.network ? "Сменить профиль…" : "Подключить обмен…";
   byId("upkeep-cards").hidden=!data;
+  renderUpkeepTimeline(result);
   if (!data) {
     byId("upkeep-status").textContent=result.error || record?.error || (result.local ?
       "На этом Mac пока нет файла состояния. Запусти службу Upkeep или открой файл с устройства." :
@@ -2424,8 +2469,10 @@ function renderUpkeep(result) {
     return;
   }
   const age=Date.now()/1000-data.heartbeat_at;
-  const stale=data.lifecycle==="running" && (age < -5 || age > data.heartbeat_ttl_s);
-  byId("upkeep-status").textContent=result.local ? "Обновляется каждые 3 секунды." : "Показания перечитываются из выбранных файлов.";
+  const stale=data.lifecycle==="running" && (result.network ? !record.connected : age < -5 || age > data.heartbeat_ttl_s);
+  const online=records.filter(item=>item.connected && item.snapshot?.lifecycle==="running").length;
+  byId("upkeep-status").textContent=result.network ? `Свежий сигнал от ${online} из ${records.length} агентов.` :
+    result.local ? "Обновляется каждые 3 секунды." : "Показания перечитываются из выбранных файлов.";
   byId("upkeep-health").textContent=data.lifecycle==="stopped" ? "Остановлен" : stale ? "Нет свежего сигнала" : "Работает";
   byId("upkeep-health").classList.toggle("failed",stale);
   byId("upkeep-heartbeat").textContent=upkeepTime(data.heartbeat_at);
@@ -2452,8 +2499,8 @@ async function refreshUpkeep(action="upkeepStatus") {
   if (action==="upkeepStatus" && upkeepPending) return;
   const request=++upkeepRequest;
   upkeepPending++;
-  const button=byId("upkeep-pick");
-  if (action==="upkeepPick") button.disabled=true;
+  const button=action==="upkeepConnect" ? byId("upkeep-connect") : action==="upkeepPick" ? byId("upkeep-pick") : null;
+  if (button) button.disabled=true;
   try {
     const result=await nativeRequest(action);
     if (request===upkeepRequest && !result.cancelled) {
@@ -2462,7 +2509,7 @@ async function refreshUpkeep(action="upkeepStatus") {
     }
   } finally {
     upkeepPending--;
-    if (action==="upkeepPick") button.disabled=false;
+    if (button) button.disabled=false;
   }
 }
 
@@ -2474,6 +2521,7 @@ function syncUpkeep() {
 }
 
 byId("upkeep-pick").addEventListener("click",()=>refreshUpkeep("upkeepPick"));
+byId("upkeep-connect").addEventListener("click",()=>refreshUpkeep("upkeepConnect"));
 byId("upkeep-local").addEventListener("click",()=>refreshUpkeep("upkeepLocal"));
 byId("upkeep-select").addEventListener("change",()=>renderUpkeep(upkeepResult));
 for (const button of document.querySelectorAll("[data-agent-view]")) {

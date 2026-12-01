@@ -15,12 +15,15 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 
 from agents import analyze
+import netwire
+from peer_exchange import AgentExchange
 from probe import check as check_http, positive, summarize_samples
 import windows_tasks
 
@@ -196,13 +199,30 @@ class Monitor:
         self.retry_at = 0
         self.log = RotatingFileHandler(args.state_dir / "events.jsonl", maxBytes=256 * 1024,
                                        backupCount=2, encoding="utf-8")
+        self.exchange = None
+        if args.wire_profile is not None:
+            try:
+                profile = netwire.Profile.load(args.wire_profile, "agent")
+                self.exchange = AgentExchange(profile, args.state_dir, probe, self.event)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                self.state["exchange"] = {"status": "profile_error", "error": str(error)}
+                self.event("exchange_profile_error", error=str(error))
 
     def event(self, event, **details):
         message = json.dumps({"time": time.time(), "event": event, "pid": os.getpid(), **details}, ensure_ascii=False)
-        self.log.emit(logging.LogRecord("upkeep", logging.INFO, __file__, 0, message, (), None))
+        self.log.handle(logging.LogRecord("upkeep", logging.INFO, __file__, 0, message, (), None))
+        if self.exchange is not None:
+            self.exchange.record(event, details)
 
     def heartbeat(self):
         self.state["heartbeat_at"] = time.time()
+        if self.exchange is not None:
+            self.state["exchange"] = self.exchange.connection
+            try:
+                self.exchange.update(self.state)
+            except netwire.WireError as error:
+                self.state["exchange"] = {"status": "profile_error", "error": str(error)}
+                self.event("exchange_profile_error", error=str(error))
         write_json(self.path, self.state)
 
     def report(self, report):
@@ -273,6 +293,8 @@ class Monitor:
         try:
             self.event("started", target=self.state["target"], mode=self.args.mode)
             self.heartbeat()
+            if self.exchange is not None:
+                self.exchange.start()
             notify_systemd("READY=1")
             while not self.stopping:
                 now = time.monotonic()
@@ -295,6 +317,8 @@ class Monitor:
                 self.state.update(lifecycle="stopped", analyzing=False)
                 self.heartbeat()
                 self.event("stopped")
+            if self.exchange is not None:
+                self.exchange.close()
             self.log.close()
 
 
@@ -373,6 +397,8 @@ def service_file(args):
                "--retry", str(args.retry)]
     if args.restart_user_unit:
         command.extend(["--restart-user-unit", args.restart_user_unit])
+    if args.wire_profile is not None:
+        command.extend(["--wire-profile", str(args.wire_profile)])
     if sys.platform == "darwin":
         return plistlib.dumps({"Label": LABEL, "ProgramArguments": command, "RunAtLoad": True,
                                "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 10,
@@ -411,6 +437,8 @@ def windows_command(args):
         return
     started = time.time()
     analysis = ["--mode", args.mode, "--model", args.model, "--model-port", str(args.model_port)]
+    if args.wire_profile is not None:
+        analysis.extend(["--wire-profile", str(args.wire_profile)])
     windows_tasks.install(HERE, args.state_dir, "0.0.0.0" if args.lan else "127.0.0.1", args.port, analysis)
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
@@ -446,6 +474,7 @@ def main():
             command.add_argument("--interval", type=positive, default=5)
             command.add_argument("--deadline", type=positive, default=35)
             command.add_argument("--retry", type=positive, default=60)
+            command.add_argument("--wire-profile", type=Path, help="Профиль агента NetSwarm для обмена по сети.")
             recovery = command.add_mutually_exclusive_group()
             recovery.add_argument("--restart-user-unit", help="Имя одной пользовательской службы systemd на этом устройстве.")
             recovery.add_argument("--restart-windows-demo", action="store_true", help="Восстанавливать локальный тестовый сервис NetSwarm в Windows.")
@@ -453,12 +482,15 @@ def main():
     install.add_argument("--state-dir", type=Path, default=state_directory())
     install.add_argument("--port", type=int, default=18080)
     install.add_argument("--lan", action="store_true", help="Разрешить тестовому HTTP-сервису принимать подключения по сети.")
+    install.add_argument("--wire-profile", type=Path, help="Профиль агента NetSwarm для обмена по сети.")
     model_options(install)
     commands.add_parser("windows-demo-stop", help="Остановить тестовый сервис для проверки восстановления.")
     commands.add_parser("windows-remove", help="Удалить две тестовые задачи Windows и сохранить журналы.")
     args = parser.parse_args()
     if hasattr(args, "state_dir"):
         args.state_dir = args.state_dir.expanduser().resolve()
+    if getattr(args, "wire_profile", None) is not None:
+        args.wire_profile = args.wire_profile.expanduser().resolve()
     if hasattr(args, "port") and not 1 <= args.port <= 65535:
         parser.error("Порт должен быть в диапазоне 1–65535.")
     if hasattr(args, "model_port") and not 1 <= args.model_port <= 65535:
@@ -474,6 +506,8 @@ def main():
         ):
             parser.error("Для восстановления укажи отдельную службу systemd и адрес 127.0.0.1 на Linux.")
     try:
+        if args.command in ("windows-install", "service-file") and args.wire_profile is not None:
+            netwire.Client(netwire.Profile.load(args.wire_profile, "agent"))
         if args.command.startswith("windows-"):
             windows_command(args)
         elif args.command == "service-file":
