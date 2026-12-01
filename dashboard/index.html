@@ -80,7 +80,7 @@ h3 {font-size:15px}
 .picker select {width:100%;background:var(--field);color:var(--text);border:1px solid var(--edge);border-radius:5px;padding:6px 8px;font:inherit}
 .panel .action {width:100%;text-align:left}
 .panel .action:not(:disabled) {border-color:var(--edge);color:var(--ink)}
-#toggle:not(:disabled),#toggle-live:not(:disabled),#start-lab:not(:disabled),#agent-run:not(:disabled),#defender-lan:not(:disabled),
+#toggle:not(:disabled),#toggle-live:not(:disabled),#start-lab:not(:disabled),#agent-run:not(:disabled),#defender-segment-form .button:not(:disabled),
 #cisco-add,#cisco-read:not([aria-disabled=true]) {
   border-color:var(--accent);background:var(--accent);color:var(--ink);font-weight:650;
 }
@@ -221,6 +221,11 @@ h3 {font-size:15px}
 .defender-profile-group {display:grid;align-content:start;gap:9px}
 .defender-profile-group label {margin:0}
 .defender-profile-group .form-label {display:grid;gap:4px}
+.segment-actions {margin:12px 0}
+.segment-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:9px;align-items:end}
+.segment-fields label {min-width:0;display:grid;gap:4px}
+.segment-fields select {width:100%;min-width:0;font:inherit;color:var(--text);background:var(--field);border:1px solid var(--edge);border-radius:5px;padding:6px}
+.segment-fields button {justify-self:start}
 .defender-profile input:not([type="checkbox"]) {width:100%;min-width:0;padding:6px 8px;border:1px solid var(--edge);border-radius:5px;background:var(--field);color:var(--text);font:inherit}
 .defender-zone-table {font-size:13px}
 .defender-router-details {margin:18px 0}
@@ -308,7 +313,7 @@ h3 {font-size:15px}
       <label class="lan-filter" id="lan-search-option" hidden><input type="checkbox" id="auto-discover-lan" checked>Автопоиск устройств</label>
       <label class="lan-filter" id="stale-filter" hidden><input type="checkbox" id="hide-stale">Скрыть устаревшие записи</label>
       <label class="lan-filter" id="equipment-filter" hidden><input type="checkbox" id="equipment-only">Топология оборудования</label>
-      <button type="button" class="button" id="defender-from-map" hidden>Проверить безопасность</button>
+      <button type="button" class="button" id="defender-from-map" hidden>Проверить Mac</button>
       <button type="button" class="button" id="refresh-live">Обновить</button>
     </div>
   </div>
@@ -526,16 +531,36 @@ h3 {font-size:15px}
     <div class="surface agent-toolbar defender-toolbar">
       <div class="agent-input">
         <strong>Защитный агент</strong>
-        <p class="meta">Проверь текущую сеть Mac или настройки своего оборудования.</p>
+        <p class="meta">Проверки доступа, передачи данных и настроек оборудования.</p>
       </div>
       <div class="agent-actions">
-        <button type="button" class="button" id="defender-lan" data-defender="defenderLAN">Проверить локальную сеть</button>
-        <button type="button" class="button" data-defender="defenderLive">Проверить Lima</button>
         <button type="button" class="button" data-defender="defenderTransit">Проверить передачу данных в Lima</button>
-        <button type="button" class="button" data-defender="defenderRouter">Открыть конфигурацию OpenWrt…</button>
-        <button type="button" class="button" data-defender="defenderPick">Открыть топологию…</button>
+        <button type="button" class="button" data-defender="defenderRouter">Проверить конфигурацию OpenWrt…</button>
+        <button type="button" class="button" data-defender="defenderLive">Проверить контейнеры Lima</button>
+        <button type="button" class="button" data-defender="defenderPick">Проверить файл топологии…</button>
+        <button type="button" class="button" id="defender-lan" data-defender="defenderLAN">Проверить Mac</button>
       </div>
     </div>
+    <details class="surface defender-profile" id="defender-segments">
+      <summary>Проверить доступ между сегментами</summary>
+      <p class="sub">Выбери двух агентов из разных сегментов. Оба должны проверять один тестовый HTTP-сервис.</p>
+      <div class="actions segment-actions">
+        <button type="button" class="button" data-segment-source="upkeepConnect">Подключить обмен…</button>
+        <button type="button" class="button" data-segment-source="upkeepPick">Открыть снимки агентов…</button>
+        <button type="button" class="button" data-segment-source="upkeepStatus">Обновить список</button>
+      </div>
+      <form id="defender-segment-form">
+        <fieldset id="defender-segment-fields" disabled>
+          <div class="segment-fields">
+            <label>Контрольный агент<select name="control" required></select></label>
+            <label>Агент в проверяемом сегменте<select name="tested" required></select></label>
+            <label>Ожидаемый доступ<select name="policy"><option value="blocked">Закрыт</option><option value="allowed">Разрешён</option></select></label>
+            <button type="submit" class="button">Сверить пробы</button>
+          </div>
+        </fieldset>
+      </form>
+      <p class="meta" id="defender-segment-status" role="status"></p>
+    </details>
     <details class="surface defender-profile" id="defender-profile">
       <summary>Политика защиты</summary>
       <form id="defender-profile-form">
@@ -574,7 +599,7 @@ h3 {font-size:15px}
       <div class="live-heading">
         <div><h2 id="defender-title"></h2><p class="meta" id="defender-coverage"></p></div>
         <div class="agent-actions">
-          <button type="button" class="button" data-defender="defenderRefresh">Перепроверить</button>
+          <button type="button" class="button" id="defender-refresh" data-defender="defenderRefresh">Перепроверить</button>
           <button type="button" class="button" data-defender="defenderSaveHTML">Сохранить HTML…</button>
           <button type="button" class="button" data-defender="defenderSave">Сохранить JSON…</button>
         </div>
@@ -1208,7 +1233,11 @@ function renderLive() {
   byId("lan-search-status").hidden=isLima || !autoDiscoverLAN.checked;
   byId("start-lab").hidden = !mac || !isLima || !live || liveBoard.devices.some(device=>device.running);
   byId("start-lab").disabled = labBusy;
-  byId("refresh-live").disabled = isLima && (labBusy || liveRequest===generation);
+  const refreshButton=byId("refresh-live");
+  const pollingLima=isLima && liveRequest===generation;
+  refreshButton.textContent=isLima?"Проверить связь":"Обновить";
+  refreshButton.setAttribute("aria-describedby",isLima?"live-probe":"live-updated");
+  refreshButton.disabled=isLima && (labBusy || pollingLima);
   const restore=byId("restore-lab");
   restore.hidden = !mac || !isLima || !liveBoard.devices.length;
   restore.disabled = labBusy || !(live?.controls?.nodes.length || live?.controls?.links.length ||
@@ -1227,14 +1256,23 @@ function renderLive() {
   const pollingError=!isLima && hardware.error;
   const updated=byId("live-updated");
   updated.classList.toggle("failed",Boolean(pollingError));
-  const snapshotTime=checkedAt ? (isLima?"Обновлено ":"Снимок Mac в ")+observationTime(checkedAt) : "";
+  const probe=live?.probe;
+  const httpStatus=isLima && probe ? (probe.ok?" · HTTP отвечает":" · HTTP-проба не прошла") : "";
+  const snapshotTime=pollingLima ? "Проверяю связь…" : checkedAt
+    ? (isLima?"Обновлено ":"Снимок Mac в ")+observationTime(checkedAt)+httpStatus : "";
   updated.textContent=pollingError ? ["Опрос Mac не удался. "+pollingError,
     checkedAt && "Последний успешный снимок в "+observationTime(checkedAt)].filter(Boolean).join(" · ") : snapshotTime;
   const observation = isLima ? live?.error : hardware.error;
   const path=live?.route;
   byId("live-route").textContent = path ? path.nodes.map(liveNodeName).join(" → ") : "Путь до HTTP-сервиса не подтверждён.";
-  byId("live-probe").textContent = observation ||
-    (live?.probe ? "HTTP · "+(live.probe.ok ? "ответ за "+live.probe.elapsed_ms+" мс" : live.probe.error) : "Ожидание HTTP-пробы.");
+  const target="Клиент → HTTP "+(probe?.target ?? "10.77.4.2:8080");
+  let probeStatus="Ожидание HTTP-пробы.";
+  if (pollingLima) probeStatus="Проверяю…";
+  else if (observation) probeStatus=observation;
+  else if (probe?.ok) probeStatus="Ответ получен за "+probe.elapsed_ms+" мс.";
+  else if (probe?.error?.startsWith("TimeoutError")) probeStatus="Ответ не получен за "+Math.round(probe.elapsed_ms)+" мс.";
+  else if (probe?.error) probeStatus=probe.error;
+  byId("live-probe").textContent=target+" · "+probeStatus;
   const actionStatus=byId("lab-action-status");
   const actionMessage=isLima?labActionStatus:"";
   if (actionStatus.textContent!==actionMessage) actionStatus.textContent=actionMessage;
@@ -1518,8 +1556,10 @@ for (const button of document.querySelectorAll("[data-live-source]")) {
   });
 }
 byId("refresh-live").addEventListener("click",()=>{
-  if (liveSource==="lima") syncLive();
-  else {
+  if (liveSource==="lima") {
+    syncLive();
+    renderLive();
+  } else {
     restartDiscoveryPoll();
     if (!lanSearchRunning) updateLANSearch();
   }
@@ -2426,6 +2466,10 @@ byId("agent-save").addEventListener("click",async()=>{
 });
 const defenderActions=document.querySelectorAll("[data-defender]");
 const defenderProfileForm=byId("defender-profile-form");
+const segmentForm=byId("defender-segment-form");
+const segmentSources=document.querySelectorAll("[data-segment-source]");
+let segmentSelection="";
+let segmentCount=0;
 let defenderProfileReady=false;
 let defenderWorking=false;
 let defenderProfileSaving=false;
@@ -2433,10 +2477,58 @@ let defenderSource="";
 function refreshDefenderControls() {
   const busy=defenderWorking || defenderProfileSaving;
   for (const action of defenderActions) action.disabled=busy;
+  for (const source of segmentSources) source.disabled=busy;
+  byId("defender-segment-fields").disabled=busy || segmentCount<2;
   byId("defender-from-map").disabled=busy;
   byId("defender-profile-fields").disabled=!defenderProfileReady || busy;
   defenderProfileForm.elements.allowedTCP.disabled=!defenderProfileForm.elements.enforceTCP.checked;
 }
+async function loadSegmentSources(action="upkeepStatus") {
+  if (defenderWorking || defenderProfileSaving) return;
+  defenderWorking=true;
+  refreshDefenderControls();
+  const status=byId("defender-segment-status");
+  const previous=status.textContent;
+  status.textContent="Загружаю показания агентов…";
+  try {
+    const result=await nativeRequest(action);
+    if (result.cancelled) { status.textContent=previous; return; }
+    const sameSelection=segmentSelection===result.selection;
+    segmentSelection=result.selection || "";
+    const records=(result.records ?? []).filter(record=>record.snapshot);
+    segmentCount=records.length;
+    for (const name of ["control","tested"]) {
+      const selector=segmentForm.elements[name];
+      const selected=sameSelection?selector.value:"";
+      selector.replaceChildren(new Option("Выбрать агента",""),...records.map(record=>{
+        const device=record.snapshot.device || record.source;
+        const label=device===record.source ? device : device+" · "+record.source;
+        return new Option(label+" · "+record.snapshot.target,record.sourceID ?? record.source);
+      }));
+      if ([...selector.options].some(option=>option.value===selected)) selector.value=selected;
+    }
+    status.textContent=result.error || (segmentCount<2
+      ? "Подключи обмен с двумя агентами или открой два снимка состояния."
+      : "Контрольный агент должен получать ответ сервиса.");
+  } finally {
+    defenderWorking=false;
+    refreshDefenderControls();
+  }
+}
+for (const source of segmentSources) source.addEventListener("click",()=>loadSegmentSources(source.dataset.segmentSource));
+byId("defender-segments").addEventListener("toggle",event=>{
+  if (event.target.open) loadSegmentSources();
+});
+segmentForm.addEventListener("submit",event=>{
+  event.preventDefault();
+  const {control,tested,policy}=Object.fromEntries(new FormData(segmentForm));
+  if (!control || !tested || control===tested) {
+    byId("defender-segment-status").textContent="Выбери двух разных агентов.";
+    return;
+  }
+  byId("defender-segment-status").textContent="";
+  requestDefender("defenderSegments",{control,tested,allowed:policy==="allowed",selection:segmentSelection});
+});
 function fillDefenderProfile(profile) {
   const fields=defenderProfileForm.elements;
   for (const key of ["enforceTCP","requireStealth","restrictDownloadedApps"]) fields[key].checked=profile[key];
@@ -2554,6 +2646,8 @@ function showDefenderReport(report) {
   const coverage=byId("defender-coverage");
   const peerDetails=byId("defender-peers");
   const isLAN=report.source==="lan";
+  const isSegments=report.source==="segments";
+  byId("defender-refresh").hidden=isSegments;
   if (isLAN) {
     const firewall={on:"включён",off:"выключен",unknown:"состояние не удалось прочитать"};
     coverage.textContent=`Наблюдаемых адресов: ${report.count} · ${report.interfaces.join(", ")} · Брандмауэр Mac ${firewall[report.firewall]}`;
@@ -2561,6 +2655,8 @@ function showDefenderReport(report) {
     coverage.textContent=`OpenWrt · зон в файле: ${report.count} · анализ UCI`;
   } else if (report.source==="transit") {
     coverage.textContent="Временный стенд Lima · IPv4 и IPv6 · HTTP, TLS и локальные образцы";
+  } else if (isSegments) {
+    coverage.textContent="HTTP "+report.flowTarget+" · "+(report.liveEvidence?"Текущие показания узла обмена":"Результат на время сохранённых проб");
   } else {
     coverage.textContent=report.source==="live"
       ? `Проверено работающих контейнеров: ${report.count} · Docker ${report.docker}`
@@ -2577,6 +2673,7 @@ function showDefenderReport(report) {
   const detail=[];
   if (report.source==="transit") detail.push("Выводы относятся к отдельной тестовой сети. Для рабочей сети проверяют каждый участок от клиента до приложения, включая точки расшифровки.");
   if (report.source==="router") detail.push("Результаты относятся к указанным секциям файла. Фактический доступ зависит от действующих правил, интерфейсов и маршрутов.");
+  if (isSegments) detail.push("Показаны результаты двух HTTP-проб. Причину отсутствия ответа сверяют с журналом или счётчиком правила маршрутизатора.");
   if (isLAN) detail.push("Проверены настройки Mac, сохранённые способы управления и объявления Bonjour. Для проверки внутренних настроек роутера и других устройств нужен доступ к их конфигурации.");
   if (isLAN && !report.tcpAvailable) detail.push("Таблица TCP Mac недоступна.");
   const changes=report.event?.changes ?? [];
@@ -2585,7 +2682,7 @@ function showDefenderReport(report) {
   if (report.backup) detail.push(`Резервная копия рядом с топологией — ${report.backup}.`);
   if (report.modelPriority) detail.push(`Приоритеты Qwen: ${report.modelPriority.priority.join(" → ")}.`);
   if (!report.event && fixes && !report.canApply) detail.push("Применение недоступно, пока рядом лежит резервная копия другой версии.");
-  if (!report.findings.length) detail.push("Замечаний по полученным данным нет. Охват указан в таблице проверок.");
+  if (!isSegments && !report.findings.length) detail.push("Замечаний по полученным данным нет. Охват указан в таблице проверок.");
   byId("defender-detail").textContent=detail.join(" ");
   byId("defender-detail").hidden=!detail.length;
   byId("defender-changes").hidden=!changes.length;
@@ -2595,7 +2692,7 @@ function showDefenderReport(report) {
     return row;
   }));
   const visibleActions={defenderApply:report.canApply,defenderRollback:report.canRollback,
-    defenderFirewall:isLAN && report.firewall!=="on",defenderPriority:report.findings.length};
+    defenderFirewall:isLAN && report.firewall!=="on",defenderPriority:!isSegments && report.findings.length};
   for (const [action,visible] of Object.entries(visibleActions)) {
     document.querySelector(`[data-defender="${action}"]`).hidden=!visible;
   }
@@ -2643,14 +2740,15 @@ function defenderReportHTML() {
   report.body.append(title,content);
   return "<!doctype html>\n"+report.documentElement.outerHTML;
 }
-async function requestDefender(action) {
+async function requestDefender(action, parameters={}) {
   if (defenderWorking || defenderProfileSaving) return;
   defenderWorking=true;
   refreshDefenderControls();
   defenderStatus(action==="defenderPriority" ? "Qwen расставляет приоритеты…" : action==="defenderTransit" ?
-    "Проверяю контрольные запросы, фильтрацию и сертификаты в Lima…" : "Запрос защитному агенту…");
+    "Проверяю контрольные запросы, фильтрацию и сертификаты в Lima…" : action==="defenderSegments" ?
+    "Сверяю последние пробы двух агентов…" : "Запрос защитному агенту…");
   try {
-    const payload=action==="defenderSaveHTML" ? {html:defenderReportHTML()} : {};
+    const payload=action==="defenderSaveHTML" ? {html:defenderReportHTML()} : parameters;
     const result=await nativeRequest(action,payload);
     if (result.error) { defenderStatus(result.error,true); return; }
     if (result.report) showDefenderReport(result.report);
@@ -2749,16 +2847,16 @@ function renderUpkeep(result) {
   const records=result.records || [];
   const selector=byId("upkeep-select");
   const selected=selector.value;
-  const options=records.map(record=>({value:record.source,
+  const options=records.map(record=>({value:record.sourceID ?? record.source,
     text:record.snapshot?.device && record.snapshot.device!==record.source ?
       `${record.snapshot.device} · ${record.source}` : record.source}));
   if (selector.options.length!==options.length || options.some((item,index)=>
     selector.options[index].value!==item.value || selector.options[index].text!==item.text)) {
     selector.replaceChildren(...options.map(item=>new Option(item.text,item.value)));
-    if (records.some(record=>record.source===selected)) selector.value=selected;
+    if (options.some(option=>option.value===selected)) selector.value=selected;
   }
   byId("upkeep-select-label").hidden=records.length<=1;
-  const record=records.find(item=>item.source===selector.value);
+  const record=records.find(item=>(item.sourceID ?? item.source)===selector.value);
   const data=record?.snapshot;
   byId("upkeep-source").textContent=result.network ? (result.relay ? `Узел обмена · ${result.relay}` : "Обмен NetSwarm") :
     record?.source || "Агент";

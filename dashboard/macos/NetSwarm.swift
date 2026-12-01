@@ -84,6 +84,113 @@ struct OperationError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+struct SegmentReview {
+    let control: String
+    let tested: String
+    let allowAccess: Bool
+
+    private struct Reading {
+        let name: String
+        let target: String
+        let time: Double?
+        let success: Bool?
+        let hasHTTPResponse: Bool
+        let detail: String
+
+        init(_ record: [String: Any], online: Bool, now: Double) {
+            let state = record["snapshot"] as? [String: Any] ?? [:]
+            let probe = state["probe"] as? [String: Any] ?? [:]
+            name = state["device"] as? String ?? record["source"] as? String ?? "Агент"
+            target = state["target"] as? String ?? ""
+            let recorded = probe["time"] as? Double
+            time = recorded.flatMap { $0.isFinite && $0 > 0 && $0 <= now + 5 ? $0 : nil }
+            let error = probe["error"] as? String ?? ""
+            if online && (record["connected"] as? Bool != true || state["lifecycle"] as? String != "running") {
+                success = nil
+                detail = "Нет свежего сигнала от агента."
+            } else if probe["measured"] as? Bool != true || time == nil {
+                success = nil
+                detail = "Нет выполненной HTTP-пробы с действительным временем."
+            } else if online && now - (time ?? 0) > 30 {
+                success = nil
+                detail = "Последняя HTTP-проба старше 30 секунд."
+            } else {
+                success = probe["ok"] as? Bool
+                detail = success == true ? "Контрольный HTTP-ответ получен." : "Успешный HTTP-ответ не получен."
+            }
+            hasHTTPResponse = success == true || (success == false &&
+                (error.range(of: #"^HTTP [1-5][0-9]{2}$"#, options: .regularExpression) != nil ||
+                 error == "unexpected response body"))
+        }
+
+        var evidence: String {
+            guard let time else { return name }
+            return name + " · " + ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: time))
+        }
+
+        var actual: String {
+            if hasHTTPResponse && success == false { return "Получен HTTP-ответ с другим кодом или содержимым." }
+            return detail
+        }
+    }
+
+    func report(_ evidence: [String: Any], now: Date = Date()) throws -> [String: Any] {
+        if let error = evidence["error"] as? String { throw OperationError(error) }
+        let records = evidence["records"] as? [[String: Any]] ?? []
+        func record(_ key: String) -> [String: Any]? {
+            records.first { (($0["sourceID"] ?? $0["source"]) as? String) == key && $0["snapshot"] is [String: Any] }
+        }
+        guard control != tested, let baseline = record(control), let candidate = record(tested) else {
+            throw OperationError("Обнови показания и выбери двух разных агентов.")
+        }
+        let online = evidence["network"] as? Bool == true
+        let reference = Reading(baseline, online: online, now: now.timeIntervalSince1970)
+        let sample = Reading(candidate, online: online, now: now.timeIntervalSince1970)
+        if !online, let one = baseline["snapshot"] as? [String: Any],
+           let two = candidate["snapshot"] as? [String: Any], NSDictionary(dictionary: one).isEqual(to: two) {
+            throw OperationError("Выбраны копии одного снимка. Нужна проба с каждого сегмента.")
+        }
+        let parts = reference.target.split(separator: ":")
+        guard reference.target == sample.target, parts.count == 2, let address = IPv4Address(String(parts[0])),
+              let first = address.rawValue.first, first > 0, first != 127, first < 224,
+              let port = UInt16(parts[1]), port > 0 else {
+            throw OperationError("Оба агента должны проверять один IPv4-адрес и порт тестового сервиса в сети.")
+        }
+        let closeInTime = reference.time.flatMap { controlTime in
+            sample.time.map { abs(controlTime - $0) <= 30 }
+        } ?? false
+        let referenceStatus = reference.success == true ? "pass" : reference.success == false ? "attention" : "unknown"
+        var status = "unknown"
+        var finding: String?
+        if allowAccess && sample.success == true {
+            status = "pass"
+        } else if !allowAccess && sample.hasHTTPResponse {
+            status = "attention"
+            finding = "Из проверяемого сегмента получен HTTP-ответ при ожидаемом закрытом доступе"
+        } else if sample.success == false && reference.success == true && closeInTime {
+            status = allowAccess ? "attention" : "observed"
+            if allowAccess { finding = "Из проверяемого сегмента сервис не прошёл контрольную HTTP-пробу" }
+        }
+        let pairing = !closeInTime ? "Между пробами больше 30 секунд или время неизвестно."
+            : reference.success == true ? "Контрольный сервис ответил в том же интервале." : "Доступность контрольного сервиса не подтверждена."
+        let findings: [[String: String]] = finding.map { title in
+            [["node": sample.name, "rule": "segment_http", "title": title,
+              "evidence": sample.actual + " " + sample.evidence,
+              "advice": "Сверь направление с правилами и журналом маршрутизатора.", "level": allowAccess ? "warning" : "high"]]
+        } ?? []
+        return ["source": "segments", "name": "Доступ между сегментами", "flowTarget": reference.target,
+                "liveEvidence": online, "findings": findings, "criteriaVersion": 1,
+                "checkedAt": ISO8601DateFormatter().string(from: now),
+                "checks": [
+                    ["title": "Контрольный клиент", "expected": "Ожидается успешный ответ тестовой службы.",
+                     "actual": reference.actual, "evidence": reference.evidence, "status": referenceStatus],
+                    ["title": "Клиент из проверяемого сегмента",
+                     "expected": allowAccess ? "Доступ разрешён." : "Доступ закрыт.",
+                     "actual": sample.actual, "evidence": sample.evidence + " · " + pairing, "status": status]
+                ]]
+    }
+}
+
 struct ProtectionProfile: Codable {
     struct Zones: Codable {
         var external = ["wan"]
@@ -595,6 +702,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private var agentBusy = false
     private var upkeepSnapshots: [URL] = []
     private var upkeepProfile: URL?
+    private var upkeepSelection = UUID().uuidString
     private let upkeepProfileKey = "netSwarmUpkeepProfile"
     private let upkeepQueue = DispatchQueue(label: "ru.netswarm.upkeep-status", qos: .utility)
     private var defenderFile: URL?
@@ -727,7 +835,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         case "defenderProfile":
             try handleDefender(action, data: data, id: id)
         case "defenderLAN", "defenderFirewall", "defenderLive", "defenderTransit", "defenderPick", "defenderRouter", "defenderSaveProfile",
-             "defenderRefresh", "defenderApply", "defenderRollback", "defenderPriority", "defenderSave", "defenderSaveHTML":
+             "defenderRefresh", "defenderSegments", "defenderApply", "defenderRollback", "defenderPriority", "defenderSave", "defenderSaveHTML":
             guard !defenderBusy else { throw OperationError("Защитный агент уже обрабатывает запрос.") }
             try handleDefender(action, data: data, id: id)
         case "duelReplay":
@@ -912,6 +1020,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
 
     private func setUpkeepProfile(_ profile: URL?) {
         upkeepProfile = profile
+        upkeepSelection = UUID().uuidString
         UserDefaults.standard.set(profile?.path, forKey: upkeepProfileKey)
     }
 
@@ -934,18 +1043,26 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private func readUpkeepStatus(id: String) {
         let profile = upkeepProfile
         let selected = upkeepSnapshots
-        let local = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/NetSwarm/Upkeep/status.json")
+        let selection = upkeepSelection
         upkeepQueue.async { [weak self] in
             guard let self else { return }
-            if let profile {
-                reply(id, upkeepNetwork(profile: profile))
-                return
-            }
-            let files = selected.isEmpty ? [local] : selected
-            let records = files.map { self.upkeepRecord(file: $0, name: selected.isEmpty ? "Этот Mac" : $0.lastPathComponent) }
-            reply(id, ["records": records, "local": selected.isEmpty])
+            var evidence = upkeepEvidence(profile: profile, selected: selected)
+            evidence["selection"] = selection
+            reply(id, evidence)
         }
+    }
+
+    private func upkeepEvidence(profile: URL?, selected: [URL]) -> [String: Any] {
+        if let profile { return upkeepNetwork(profile: profile) }
+        let local = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/NetSwarm/Upkeep/status.json")
+        let files = selected.isEmpty ? [local] : selected
+        let records = files.enumerated().map { index, file in
+            var record = upkeepRecord(file: file, name: selected.isEmpty ? "Этот Mac" : file.lastPathComponent)
+            record["sourceID"] = String(index)
+            return record
+        }
+        return ["records": records, "local": selected.isEmpty]
     }
 
     private func upkeepNetwork(profile: URL) -> [String: Any] {
@@ -1130,9 +1247,15 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             runLANDefender(id: id)
         case "defenderTransit":
             try runTransitDefender(id: id)
+        case "defenderSegments":
+            guard field("selection", in: data) == upkeepSelection, let allowed = data["allowed"] as? Bool else {
+                throw OperationError("Источник показаний сменился. Обнови список агентов.")
+            }
+            let review = SegmentReview(control: field("control", in: data), tested: field("tested", in: data), allowAccess: allowed)
+            runSegmentDefender(review, id: id)
         case "defenderFirewall":
             guard defenderReport?["source"] as? String == "lan" else {
-                throw OperationError("Сначала проверь локальную сеть.")
+                throw OperationError("Сначала проверь Mac.")
             }
             let settings: String
             if #available(macOS 13, *) {
@@ -1167,6 +1290,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 runLANDefender(id: id)
             } else if source == "transit" {
                 try runTransitDefender(id: id)
+            } else if source == "segments" {
+                throw OperationError("Повтори проверку в форме доступа между сегментами.")
             } else if source == "router", let file = defenderFile {
                 runRouterDefender(file, id: id)
             } else if source == "file", let file = defenderFile {
@@ -1238,6 +1363,31 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private func runTransitDefender(id: String) throws {
         guard let lab = Lab.installed() else { throw OperationError("Lima со стендом NetSwarm не найдена.") }
         runDefender(["transit", lab.executable.path, lab.home.path], id: id)
+    }
+
+    private func runSegmentDefender(_ review: SegmentReview, id: String) {
+        let selection = upkeepSelection
+        let profile = upkeepProfile
+        let selected = upkeepSnapshots
+        defenderBusy = true
+        upkeepQueue.async { [self] in
+            let result = Result { try review.report(upkeepEvidence(profile: profile, selected: selected)) }
+            DispatchQueue.main.async { [self] in
+                defenderBusy = false
+                guard selection == upkeepSelection else {
+                    reply(id, ["error": "Источник показаний сменился. Обнови список агентов."])
+                    return
+                }
+                switch result {
+                case .success(let report):
+                    defenderFile = nil
+                    defenderReport = report
+                    reply(id, ["report": report])
+                case .failure(let error):
+                    reply(id, ["error": error.localizedDescription])
+                }
+            }
+        }
     }
 
     private func runRouterDefender(_ source: URL, id: String) {
@@ -1486,7 +1636,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
               "Проверены версия прошивки, настройки управления и правила фильтрации устройства.",
               "Конфигурации устройств не получены", "unknown", "Для проверки нужны данные от самих устройств")
 
-        return ["source": "lan", "name": "Локальная сеть Mac", "count": peers.count, "interfaces": interfaces,
+        return ["source": "lan", "name": "Безопасность Mac", "count": peers.count, "interfaces": interfaces,
                 "firewall": firewallState, "tcpAvailable": tcpAvailable, "findings": findings,
                 "criteriaVersion": 2, "checks": checks,
                 "policyMac": ["enforceTCP": profile.enforceTCP, "allowedTCP": profile.allowedTCP,
