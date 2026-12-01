@@ -561,6 +561,7 @@ func shellQuote(_ value: String) -> String {
 final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private let labQueue = DispatchQueue(label: "ru.netswarm.lab", qos: .userInitiated)
     private let probeQueue = DispatchQueue(label: "ru.netswarm.probes", qos: .userInitiated, attributes: .concurrent)
+    private let ciscoQueue = DispatchQueue(label: "ru.netswarm.cisco", qos: .userInitiated)
     private let deviceKey = "netSwarmDevices"
     private let simulationKey = "netSwarmSimulation"
     private var discovery: Discovery?
@@ -687,6 +688,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             ], limaHome: lab.home, id: id)
         case "listDevices":
             reply(id, ["devices": try encodedDevices(devices)])
+        case "ciscoMAC":
+            guard let key = UUID(uuidString: field("device", in: data)),
+                  let device = devices.first(where: { $0.id == key }), !device.user.isEmpty else {
+                throw OperationError("Выбери сохранённое подключение к Cisco с SSH-логином.")
+            }
+            readCiscoMAC(device, id: id)
         case "agentSetup":
             reply(id, agentSetup())
         case "upkeepStatus", "upkeepLocal", "upkeepPick", "upkeepConnect":
@@ -825,6 +832,42 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
 
     private var agentInput: URL? {
         selectedAgentInput ?? Bundle.main.resourceURL?.appendingPathComponent("agent-example", isDirectory: true)
+    }
+
+    private func readCiscoMAC(_ device: Device, id: String) {
+        let epoch = networkEpoch
+        ciscoQueue.async { [weak self] in
+            guard let self else { return }
+            let result: [String: Any]
+            do {
+                guard let script = Bundle.main.url(forResource: "cisco_switch", withExtension: "py") else {
+                    throw OperationError("Модуль Cisco отсутствует в сборке NetSwarm.")
+                }
+                let output = try runCommand(URL(fileURLWithPath: "/usr/bin/python3"),
+                                            ["-B", script.path, "--host", device.host, "--user", device.user,
+                                             "--port", String(device.port)], timeout: 34)
+                guard output.status == 0 else {
+                    let detail = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw OperationError(detail.isEmpty ? "Cisco не вернул таблицу MAC." : String(detail.prefix(700)))
+                }
+                guard let report = try JSONSerialization.jsonObject(with: output.stdout) as? [String: Any],
+                      report["entries"] is [[String: Any]], report["raw"] is String,
+                      report["recognized"] is Bool, report["checkedAt"] is String else {
+                    throw OperationError("Ответ Cisco не удалось разобрать.")
+                }
+                result = ["report": report]
+            } catch {
+                result = ["error": error.localizedDescription]
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard self.networkEpoch == epoch else {
+                    self.reply(id, ["error": "Сеть Mac сменилась. Обнови таблицу после подключения к стенду."])
+                    return
+                }
+                self.reply(id, result)
+            }
+        }
     }
 
     private func agentSetup() -> [String: Any] {

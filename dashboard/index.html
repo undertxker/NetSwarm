@@ -160,6 +160,13 @@ h3 {font-size:15px}
 .probe-table td:nth-child(-n+3) {white-space:nowrap}
 .probe-table td small {display:block;color:var(--mute)}
 .probe-table tr.failed {background:var(--down-fill)}
+.cisco-picker {flex:1;min-width:190px}
+#cisco-connections {margin:12px 0}
+#cisco-connections .device-form {margin-top:10px}
+#cisco-raw {margin:10px 0 0;max-height:360px;overflow:auto;font-size:12px;tab-size:4}
+#cisco-results .bar {margin:12px 0}
+#cisco-results .probe-table-wrap {margin-bottom:8px}
+#cisco-filter {max-width:260px}
 .agent-toolbar {display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px}
 .agent-switch {width:fit-content;margin:16px 0}
 .duel-picker {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
@@ -275,8 +282,10 @@ h3 {font-size:15px}
     <div class="mode" role="group" aria-label="Источник топологии">
       <button type="button" data-live-source="lima" aria-pressed="true">Стенд Lima</button>
       <button type="button" data-live-source="lan" aria-pressed="false" hidden>Локальная сеть Mac</button>
+      <button type="button" data-live-source="cisco" aria-pressed="false" hidden>Cisco</button>
     </div>
   </div>
+  <div id="live-network">
   <div class="bar">
     <div class="status">
       <span class="pill neutral" id="live-counts">Ожидание данных</span>
@@ -348,7 +357,8 @@ h3 {font-size:15px}
   </details>
   <p id="discovery-status" class="device-feedback" role="status"></p>
   <ul id="lldp-sources" class="lldp-sources"></ul>
-  <h3 class="section-heading">Сохранённые подключения</h3>
+  <div id="lan-device-slot"><div id="saved-connections">
+  <h3 class="section-heading" id="saved-connections-title">Сохранённые подключения</h3>
   <p class="sub">Добавь адрес устройства в тестовой сети для ping, SSH или входа в его веб-интерфейс.</p>
   <form id="device-form" class="surface device-form">
     <label>Имя<input name="name" maxlength="80" required placeholder="MikroTik"></label>
@@ -360,6 +370,45 @@ h3 {font-size:15px}
   </form>
   <p id="device-feedback" class="device-feedback" role="status"></p>
     <ul id="device-list" class="device-list"></ul>
+  </div></div>
+  </section>
+  </div>
+  <section id="cisco-page" aria-label="Cisco" hidden>
+    <div class="surface agent-toolbar">
+      <label class="form-label cisco-picker" for="cisco-switch">Коммутатор
+        <select id="cisco-switch"></select>
+      </label>
+      <button type="button" class="button" id="cisco-read" disabled>Прочитать таблицу</button>
+    </div>
+    <details class="surface live-form" id="cisco-connections">
+      <summary>Сохранённые подключения</summary>
+      <div id="cisco-device-slot"></div>
+    </details>
+    <p class="meta agent-status" id="cisco-status" role="status"></p>
+    <section id="cisco-results" aria-labelledby="cisco-title" hidden>
+      <div class="live-heading">
+        <div><h2 id="cisco-title">Таблица коммутации</h2><p class="meta" id="cisco-evidence"></p></div>
+        <label class="form-label" id="cisco-filter-label">Найти запись
+          <input id="cisco-filter" type="search" placeholder="VLAN, MAC или порт" autocomplete="off" maxlength="96">
+        </label>
+      </div>
+      <p class="meta agent-status" id="cisco-warning" hidden></p>
+      <p class="meta agent-status" id="cisco-empty" hidden></p>
+      <div class="surface probe-table-wrap" id="cisco-table" hidden>
+        <table class="probe-table" aria-label="Таблица коммутации Cisco">
+          <thead><tr><th scope="col">VLAN</th><th scope="col">MAC-адрес</th><th scope="col">Тип</th><th scope="col">Порт</th></tr></thead>
+          <tbody id="cisco-rows"></tbody>
+        </table>
+      </div>
+      <div class="bar" id="cisco-pages" hidden>
+        <span class="meta" id="cisco-count"></span>
+        <div class="actions">
+          <button type="button" class="button" id="cisco-prev">Назад</button>
+          <button type="button" class="button" id="cisco-next">Далее</button>
+        </div>
+      </div>
+      <details class="surface live-form" id="cisco-output"><summary>Исходный вывод Cisco</summary><pre id="cisco-raw"></pre></details>
+    </section>
   </section>
 </main>
 <main id="editor-page" class="editor" hidden>
@@ -768,6 +817,18 @@ function render() {
   byId("agents-page").hidden=mode!=="agents";
   if (mode==="editor" || mode==="agents") return;
   if (mode==="live") {
+    const cisco=liveSource==="cisco";
+    byId("live-network").hidden=cisco;
+    byId("cisco-page").hidden=!cisco;
+    const connections=byId("saved-connections");
+    const slot=byId(cisco ? "cisco-device-slot" : "lan-device-slot");
+    if (connections.parentElement!==slot) slot.append(connections);
+    byId("saved-connections-title").hidden=cisco;
+    if (cisco) {
+      byId("live-description").textContent="Таблица коммутации Cisco IOS и IOS XE по SSH.";
+      renderCisco();
+      return;
+    }
     liveBoard=liveSource==="lima"?limaBoard(live):lanBoard();
     renderLive();
     return;
@@ -1372,7 +1433,7 @@ byId("ping-peer").addEventListener("click",async()=>{
   render();
 });
 for (const button of document.querySelectorAll("[data-live-source]")) {
-  if (button.dataset.liveSource==="lan") button.hidden=!mac;
+  if (button.dataset.liveSource!=="lima") button.hidden=!mac;
   button.addEventListener("click",()=>{
     if (liveSource===button.dataset.liveSource) return;
     liveSource=button.dataset.liveSource;
@@ -1459,6 +1520,7 @@ function syncLive() {
   generation++;
   clearTimeout(timer);
   if (mode==="live" && liveSource==="lima" && (mac || !document.hidden) && !labBusy) refresh(generation);
+  if (mac && mode==="live" && liveSource==="cisco") nativeRequest("listDevices").then(showDevices);
   updateDiscovery();
 }
 const deviceResults = new Map();
@@ -1470,6 +1532,7 @@ function showDevices(result) {
   }
   devices = result.devices;
   renderDevices();
+  if (mode==="live" && liveSource==="cisco") renderCisco();
   return true;
 }
 function renderDevices() {
@@ -1548,6 +1611,96 @@ byId("device-form").addEventListener("submit",async event=>{
   }
   button.disabled = false;
 });
+
+const ciscoPicker=byId("cisco-switch");
+const ciscoFilter=byId("cisco-filter");
+const ciscoPageSize=100;
+let ciscoReport=null;
+let ciscoPage=0;
+let ciscoBusy=false;
+let ciscoError="";
+
+function renderCisco() {
+  const prior=ciscoPicker.value;
+  const connections=devices.filter(device=>device.user);
+  const options=connections.map(device=>({value:device.id,text:`${device.name} · ${device.host}`}));
+  if (ciscoPicker.options.length!==options.length || options.some((entry,index)=>
+    ciscoPicker.options[index].value!==entry.value || ciscoPicker.options[index].text!==entry.text)) {
+    ciscoPicker.replaceChildren(...options.map(entry=>new Option(entry.text,entry.value)));
+    if (connections.some(device=>device.id===prior)) ciscoPicker.value=prior;
+  }
+  ciscoPicker.disabled=ciscoBusy || !connections.length;
+  byId("cisco-read").disabled=ciscoBusy || !ciscoPicker.value;
+  const report=ciscoReport?.device===ciscoPicker.value ? ciscoReport.data : null;
+  const status=byId("cisco-status");
+  status.classList.toggle("failed",Boolean(ciscoError));
+  status.textContent=ciscoBusy ? "Читаю таблицу по SSH…" : ciscoError || (!connections.length ?
+    "Добавь коммутатор с SSH-логином в сохранённые подключения." : report ? "" : "Выбери коммутатор и прочитай таблицу.");
+  status.hidden=!status.textContent;
+  byId("cisco-results").hidden=!report;
+  if (!report) return;
+  const info=[report.devicePrompt,report.command,new Date(report.checkedAt).toLocaleString("ru-RU"),
+    counted(report.entries.length,{one:"запись",few:"записи",many:"записей"})];
+  byId("cisco-evidence").textContent=info.join(" · ");
+  byId("cisco-raw").textContent=report.raw;
+  byId("cisco-filter-label").hidden=!report.recognized;
+  const warnings=[];
+  if (!report.recognized) warnings.push("Формат вывода не распознан. Ниже доступен исходный ответ Cisco.");
+  if (report.unparsed) warnings.push(`Строк вне распознанного формата: ${report.unparsed}.`);
+  if (report.recognized && report.reported!==null && report.reported!==report.entries.length) {
+    warnings.push(`Cisco сообщил ${report.reported} записей. Сверь исходный вывод.`);
+  }
+  const warning=byId("cisco-warning");
+  warning.hidden=!warnings.length;
+  warning.textContent=warnings.join(" ");
+  const query=ciscoFilter.value.trim().toLowerCase();
+  const matches=report.entries.filter(row=>[row.vlan,row.mac,row.type,...row.ports].some(value=>value.toLowerCase().includes(query)));
+  const start=ciscoPage*ciscoPageSize;
+  const visible=matches.slice(start,start+ciscoPageSize);
+  byId("cisco-empty").hidden=!report.recognized || Boolean(matches.length);
+  byId("cisco-empty").textContent=query ? "По фильтру записей нет." : "В распознанной таблице записей нет.";
+  byId("cisco-table").hidden=!visible.length;
+  byId("cisco-rows").replaceChildren(...visible.map(row=>{
+    const element=document.createElement("tr");
+    for (const value of [row.vlan,row.mac,row.type,row.ports.join(", ")]) {
+      const cell=document.createElement("td");
+      cell.textContent=value;
+      element.append(cell);
+    }
+    return element;
+  }));
+  byId("cisco-pages").hidden=matches.length<=ciscoPageSize;
+  byId("cisco-count").textContent=`${start+1}–${start+visible.length} из ${matches.length}`;
+  byId("cisco-prev").disabled=ciscoPage===0;
+  byId("cisco-next").disabled=start+visible.length>=matches.length;
+}
+
+function resetCisco(error="") {
+  ciscoReport=null;
+  ciscoError=error;
+  ciscoPage=0;
+  ciscoFilter.value="";
+}
+
+ciscoPicker.addEventListener("change",()=>{resetCisco();renderCisco();});
+ciscoFilter.addEventListener("input",()=>{ciscoPage=0;renderCisco();});
+byId("cisco-prev").addEventListener("click",()=>{ciscoPage--;renderCisco();});
+byId("cisco-next").addEventListener("click",()=>{ciscoPage++;renderCisco();});
+byId("cisco-read").addEventListener("click",async()=>{
+  const device=ciscoPicker.value;
+  if (ciscoBusy || !device) return;
+  resetCisco();
+  ciscoBusy=true;
+  renderCisco();
+  const result=await nativeRequest("ciscoMAC",{device});
+  ciscoBusy=false;
+  if (device===ciscoPicker.value) {
+    if (result.report) ciscoReport={device,data:result.report};
+    else ciscoError=result.error || "Ответ Cisco не получен.";
+  }
+  renderCisco();
+});
+
 let discoveryTimer = null;
 let discoveryGeneration = 0;
 let discoveryActive = false;
@@ -1670,6 +1823,8 @@ window.netSwarmNetworkChanged=()=>{
   knownPingPeers.clear();
   lastMACByHost.clear();
   deviceResults.clear();
+  if (ciscoReport) resetCisco("Сеть Mac сменилась. Прочитай таблицу после подключения к стенду.");
+  if (mode==="live" && liveSource==="cisco") renderCisco();
   if (defenderSource==="lan") {
     defenderSource="";
     byId("defender-report").hidden=true;
