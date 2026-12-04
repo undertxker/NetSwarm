@@ -19,6 +19,10 @@ LINKS = {
     "r3-r4": ("r3:eth2", "r4:eth2"),
     "r4-server": ("r4:eth3", "server:eth1"),
 }
+HOST_ENDPOINTS = {
+    "client": ("10.77.1.2/24", "10.77.4.0/24", "10.77.1.1"),
+    "server": ("10.77.4.2/24", "10.77.1.0/24", "10.77.4.1"),
+}
 STATE_DIR = Path("/run/netswarm-control")
 STATE_FILE = STATE_DIR / "state.json"
 NODE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
@@ -176,11 +180,62 @@ def set_ports(endpoints, state):
     return {"ok": True}
 
 
+def run_required(command, message, *, timeout=8):
+    result = run(*command, timeout=timeout)
+    if result.returncode:
+        details = (result.stderr.strip() or result.stdout.strip())[-700:]
+        raise RuntimeError(message + (" " + details if details else ""))
+    return result.stdout
+
+
+def restore_topology(states):
+    missing = [name for name in NODES if container(name) not in states]
+    if missing:
+        raise RuntimeError("В стенде отсутствуют контейнеры " + ", ".join(missing) + ".")
+    stopped = [container(name) for name in NODES if states[container(name)][0] != "running"]
+    if stopped:
+        run_required(("docker", "start", *stopped), "Не удалось запустить контейнеры стенда.", timeout=20)
+
+    interfaces = {}
+    for name in NODES:
+        ports = inspect_ports(name)
+        if name + ":lo" not in ports:
+            raise RuntimeError("Не удалось прочитать интерфейсы узла " + name + ".")
+        interfaces.update(ports)
+
+    missing_links = []
+    for first, second in LINKS.values():
+        if first not in interfaces and second not in interfaces:
+            missing_links.append((first, second))
+            continue
+        a, b = interfaces.get(first), interfaces.get(second)
+        if not a or not b or (a[1], a[2]) != (b[2], b[1]):
+            raise RuntimeError(f"Проверь пару {first} и {second}. Один из портов занят другой связью.")
+
+    for first, second in missing_links:
+        run_required(("containerlab", "tools", "veth", "create", "-a", container(first), "-b", container(second)),
+                     f"Не удалось восстановить связь {first} — {second}.")
+
+    for name, (address, network, gateway) in HOST_ENDPOINTS.items():
+        prefix = ("docker", "exec", container(name), "ip")
+        if not ipv4_addresses(name).get(name + ":eth1"):
+            run_required((*prefix, "addr", "replace", address, "dev", "eth1"),
+                         f"Не удалось назначить адрес узлу {name}.")
+        route = run_required((*prefix, "-4", "route", "show", "exact", network),
+                             f"Не удалось прочитать маршрут на узле {name}.")
+        if not route.strip():
+            run_required((*prefix, "route", "replace", network, "via", gateway, "dev", "eth1"),
+                         f"Не удалось настроить маршрут на узле {name}.")
+
+
 def change(kind, name=None, desired=None):
     STATE_DIR.mkdir(mode=0o755, exist_ok=True)
     with (STATE_DIR / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = experiment_state(node_state())
+        states = node_state()
+        if kind == "restore":
+            restore_topology(states)
+        state = experiment_state(states)
         all_ports = [port for endpoints in LINKS.values() for port in endpoints]
         manual = set(state["manualPorts"])
         if kind == "restore":

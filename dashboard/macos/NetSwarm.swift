@@ -1747,12 +1747,13 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 defer { try? input.close() }
                 var environment = ProcessInfo.processInfo.environment
                 environment["LIMA_HOME"] = lab.home.path
-                let start = arguments.first == "start"
+                let action = arguments.first
+                let start = action == "start"
                 var command = ["shell", "--tty=false", "--workdir", "/tmp"]
                 if start { command.append("--start") }
                 command += ["netswarm", "sudo", "-n", "python3", "-"] + arguments
                 let result = try runCommand(lab.executable, command, environment: environment,
-                                            input: input, timeout: start ? 150 : 55)
+                                            input: input, timeout: start ? 150 : action == "restore" ? 100 : 55)
                 guard result.status == 0 else {
                     let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                     throw OperationError(message.isEmpty ? "Linux-стенд не ответил." : String(message.suffix(650)))

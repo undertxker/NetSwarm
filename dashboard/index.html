@@ -132,7 +132,8 @@ h3 {font-size:15px}
 .live-heading .mode {margin-top:4px}
 .live-stand-heading {row-gap:8px}
 .live-stand-heading .sub {flex:0 0 100%;margin:0}
-#lab-action-status:not(:empty) {margin-bottom:12px}
+#lab-action-status:not(:empty),#lab-topology-status:not(:empty) {margin-bottom:12px}
+#restore-lab.repair:not(:disabled) {border-color:var(--accent);background:var(--accent);color:var(--ink);font-weight:650}
 .live-scroll {overflow:auto;max-height:590px;margin:0 -2px;padding:2px}
 .live-diagram {height:auto;min-height:228px}
 .live-diagram .node {min-width:92px;max-width:130px;padding:7px 9px;display:block;overflow:hidden}
@@ -309,7 +310,7 @@ h3 {font-size:15px}
     </div>
     <div class="actions">
       <button type="button" class="button" id="start-lab" aria-describedby="lab-action-status" hidden>Запустить стенд</button>
-      <button type="button" class="button" id="restore-lab" aria-describedby="lab-action-status" hidden>Восстановить стенд</button>
+      <button type="button" class="button" id="restore-lab" aria-describedby="lab-topology-status lab-action-status" hidden>Восстановить стенд</button>
       <label class="lan-filter" id="lan-search-option" hidden><input type="checkbox" id="auto-discover-lan" checked>Автопоиск устройств</label>
       <label class="lan-filter" id="stale-filter" hidden><input type="checkbox" id="hide-stale">Скрыть устаревшие записи</label>
       <label class="lan-filter" id="equipment-filter" hidden><input type="checkbox" id="equipment-only">Топология оборудования</label>
@@ -317,6 +318,7 @@ h3 {font-size:15px}
       <button type="button" class="button" id="refresh-live">Обновить</button>
     </div>
   </div>
+  <p class="meta failed" id="lab-topology-status" role="status"></p>
   <p class="meta" id="lab-action-status" role="status"></p>
   <div class="layout">
     <section class="surface graph" aria-label="Карта сети">
@@ -721,7 +723,7 @@ window.receiveNative = (id, result) => {
 function nativeRequest(action, data={}) {
   const id = String(++requestNumber);
   return new Promise(resolve => {
-    const timeout=action==="start" ? 170000 : action==="searchLAN" || action==="agentRun" ? 120000 : 65000;
+    const timeout=action==="start" ? 170000 : ["searchLAN","agentRun","restore"].includes(action) ? 120000 : 65000;
     const modalActions=["agentPick","agentSave","upkeepPick","upkeepConnect","defenderPick","defenderRouter","defenderApply","defenderRollback","defenderSave","defenderSaveHTML"];
     const timer = modalActions.includes(action) ? null : setTimeout(() => {
       requests.delete(id);
@@ -1231,7 +1233,13 @@ function renderLive() {
   byId("equipment-filter").hidden=isLima;
   byId("lan-search-option").hidden=isLima;
   byId("lan-search-status").hidden=isLima || !autoDiscoverLAN.checked;
-  byId("start-lab").hidden = !mac || !isLima || !live || liveBoard.devices.some(device=>device.running);
+  const labNodes=isLima?liveBoard.devices.filter(device=>device.managed):[];
+  const stoppedNodes=labNodes.filter(device=>!device.running);
+  const missingNodes=Object.keys(nodes).filter(id=>!labNodes.some(device=>device.id===id));
+  const connectedCables=liveBoard.cables.filter(cable=>cable.managed).length;
+  const cableCount=Object.keys(links).length;
+  const repairNeeded=stoppedNodes.length>0 || connectedCables<cableCount;
+  byId("start-lab").hidden = !mac || !isLima || !live || labNodes.length>0;
   byId("start-lab").disabled = labBusy;
   const refreshButton=byId("refresh-live");
   const pollingLima=isLima && liveRequest===generation;
@@ -1239,9 +1247,19 @@ function renderLive() {
   refreshButton.setAttribute("aria-describedby",isLima?"live-probe":"live-updated");
   refreshButton.disabled=isLima && (labBusy || pollingLima);
   const restore=byId("restore-lab");
-  restore.hidden = !mac || !isLima || !liveBoard.devices.length;
-  restore.disabled = labBusy || !(live?.controls?.nodes.length || live?.controls?.links.length ||
-    liveBoard.cables.some(cable=>cable.managed && !cable.state));
+  restore.hidden = !mac || !isLima || !labNodes.length;
+  restore.disabled = labBusy || missingNodes.length>0 || !(repairNeeded || live?.probe?.ok===false ||
+    live?.controls?.nodes.length || live?.controls?.links.length || liveBoard.cables.some(cable=>cable.managed && !cable.state));
+  restore.classList.toggle("repair",repairNeeded);
+  const labHealth=[];
+  if (labNodes.length) {
+    if (missingNodes.length) labHealth.push("Отсутствуют контейнеры "+missingNodes.map(liveNodeName).join(", ")+".");
+    if (stoppedNodes.length) labHealth.push("Остановленные узлы — "+stoppedNodes.map(device=>device.name).join(", ")+".");
+    if (connectedCables<cableCount) labHealth.push(`Обнаружено ${connectedCables} из ${cableCount} кабелей стенда.`);
+  }
+  const topologyStatus=byId("lab-topology-status");
+  const labHealthText=labHealth.join(" ");
+  if (topologyStatus.textContent!==labHealthText) topologyStatus.textContent=labHealthText;
   const checkedAt = isLima ? live?.checkedAt : hardwareCheckedAt;
   const total = counted(liveBoard.devices.length,{one:"устройство",few:"устройства",many:"устройств"});
   const byKind = kind => liveBoard.cables.filter(cable=>cable.kind===kind).length;
@@ -1565,7 +1583,7 @@ byId("refresh-live").addEventListener("click",()=>{
   }
 });
 byId("start-lab").addEventListener("click",()=>labAction("start",{},"Стенд запущен"));
-byId("restore-lab").addEventListener("click",()=>labAction("restore",{},"Порты и узлы восстановлены"));
+byId("restore-lab").addEventListener("click",()=>labAction("restore",{},"Контейнеры и связи восстановлены"));
 byId("toggle-live").addEventListener("click",()=>{
   const item=currentLiveItem();
   if (!item?.managed) return;
@@ -1632,7 +1650,12 @@ function labChangeConfirmed(action,data,snapshot) {
       : ports.every(port=>snapshot.ports?.[port]===true);
   }
   const allPorts=Object.values(links).flatMap(link=>link.ports);
-  if (action==="restore") return allPorts.every(port=>snapshot.adminPorts?.[port]===true);
+  if (action==="restore") {
+    const observed=new Set((snapshot.observedLinks ?? []).map(pair=>cableKey(...pair)));
+    return Object.keys(nodes).every(node=>snapshot.nodes?.[node]===true) &&
+      [...builtInCables.keys()].every(key=>observed.has(key)) &&
+      allPorts.every(port=>snapshot.adminPorts?.[port]===true);
+  }
   const expectedUp=data.state==="up";
   return allPorts.filter(port=>port.startsWith(data.node+":"))
     .every(port=>snapshot.adminPorts?.[port]===expectedUp);
