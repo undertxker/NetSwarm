@@ -81,7 +81,7 @@ h3 {font-size:15px}
 .panel .action {width:100%;text-align:left}
 .panel .action:not(:disabled) {border-color:var(--edge);color:var(--ink)}
 #toggle:not(:disabled),#toggle-live:not(:disabled),#start-lab:not(:disabled),#agent-run:not(:disabled),#defender-segment-form .button:not(:disabled),
-#cisco-add,#cisco-read:not([aria-disabled=true]) {
+#cisco-add,#cisco-read:not([aria-disabled=true]),#cisco-apply:not([aria-disabled=true]) {
   border-color:var(--accent);background:var(--accent);color:var(--ink);font-weight:650;
 }
 .log {margin-top:25px;padding:14px 17px;border:1px solid var(--edge);border-radius:10px;background:var(--panel)}
@@ -167,16 +167,24 @@ h3 {font-size:15px}
 .probe-table td small {display:block;color:var(--mute)}
 .probe-table tr.failed {background:var(--down-fill)}
 .cisco-picker {display:grid;flex:1;gap:4px;min-width:min(100%,190px)}
-.cisco-picker select {max-width:100%;min-width:0;padding:6px 8px;font:inherit;color:var(--text);background:var(--field);border:1px solid var(--edge);border-radius:5px}
+.cisco-picker select,#cisco-description {max-width:100%;min-width:0;padding:6px 8px;font:inherit;color:var(--text);background:var(--field);border:1px solid var(--edge);border-radius:5px}
+.cisco-mode {width:fit-content;margin-bottom:12px}
 #cisco-add-hint {flex:1;min-width:min(100%,200px)}
 #cisco-status:not(:empty) {margin-top:8px}
-#cisco-read[aria-disabled=true] {cursor:default;opacity:.6}
+#cisco-read[aria-disabled=true],#cisco-apply[aria-disabled=true],#cisco-undo[aria-disabled=true] {cursor:default;opacity:.6}
 #cisco-connections {margin:12px 0}
 #cisco-connections .device-form {margin-top:10px;grid-template-columns:1fr 1.2fr 1fr 72px auto}
 #cisco-raw {margin:10px 0 0;max-height:360px;overflow:auto;font-size:12px;tab-size:4}
 #cisco-results .bar {margin:12px 0}
 #cisco-results .probe-table-wrap {margin-bottom:8px}
 #cisco-filter {max-width:260px}
+#cisco-interface-panel .form-label {display:grid;gap:4px;max-width:520px;margin-top:12px;color:var(--mute)}
+#cisco-interface-panel .cisco-picker {max-width:350px;margin-top:12px}
+#cisco-interface-panel .actions {margin-top:12px}
+#cisco-interface-panel .meta:not(:empty) {margin-top:6px}
+#cisco-interface-panel dd {margin:0;min-width:0;overflow-wrap:anywhere}
+#cisco-interface-panel dl {display:grid;grid-template-columns:minmax(118px,max-content) 1fr;gap:5px 12px;margin:12px 0;color:var(--text)}
+#cisco-interface-panel dt {color:var(--mute)}
 .agent-toolbar {display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px}
 .agent-switch {width:fit-content;margin:16px 0}
 .duel-picker {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
@@ -392,11 +400,15 @@ h3 {font-size:15px}
   </section>
   </div>
   <section id="cisco-page" aria-label="Cisco" hidden>
+    <div class="mode cisco-mode" role="group" aria-label="Данные устройства Cisco">
+      <button type="button" data-cisco-view="mac" aria-pressed="true">Таблица MAC</button>
+      <button type="button" data-cisco-view="interfaces" aria-pressed="false">Интерфейсы</button>
+    </div>
     <div class="surface live-form">
       <div class="actions">
-        <p id="cisco-add-hint">Добавь SSH-подключение, чтобы прочитать таблицу MAC коммутатора.</p>
-        <button type="button" class="button" id="cisco-add" aria-controls="cisco-connections">Добавить коммутатор</button>
-        <label class="cisco-picker" id="cisco-picker-label" for="cisco-switch" hidden>Коммутатор
+        <p id="cisco-add-hint">Добавь SSH-подключение к коммутатору или маршрутизатору.</p>
+        <button type="button" class="button" id="cisco-add" aria-controls="cisco-connections">Добавить устройство</button>
+        <label class="cisco-picker" id="cisco-picker-label" for="cisco-switch" hidden>Устройство Cisco
           <select id="cisco-switch"></select>
         </label>
         <button type="button" class="button" id="cisco-read" aria-describedby="cisco-status" hidden>Прочитать таблицу</button>
@@ -430,6 +442,30 @@ h3 {font-size:15px}
         </div>
       </div>
       <details class="surface live-form" id="cisco-output"><summary>Исходный вывод Cisco</summary><pre id="cisco-raw"></pre></details>
+    </section>
+    <section class="surface live-form" id="cisco-interface-panel" aria-labelledby="cisco-interface-title" hidden>
+      <h2 id="cisco-interface-title">Интерфейсы Cisco</h2>
+      <p class="meta" id="cisco-interface-evidence"></p>
+      <p class="meta" id="cisco-interface-warning" hidden></p>
+      <label class="cisco-picker" for="cisco-interface">Интерфейс
+        <select id="cisco-interface"></select>
+      </label>
+      <form id="cisco-interface-form" hidden>
+        <dl>
+          <dt>Состояние</dt><dd id="cisco-interface-status" class="mono"></dd>
+          <dt>Протокол</dt><dd id="cisco-interface-protocol" class="mono"></dd>
+          <dt>Текущее описание</dt><dd id="cisco-interface-current"></dd>
+        </dl>
+        <label class="form-label" for="cisco-description">Новое описание
+          <input id="cisco-description" type="text" maxlength="240" autocomplete="off" spellcheck="false" aria-describedby="cisco-description-help cisco-description-warning">
+        </label>
+        <p class="meta" id="cisco-description-help">До 240 символов. Пустое поле удаляет описание. Изменение действует в running-config.</p>
+        <p class="meta failed" id="cisco-description-warning" role="status" hidden></p>
+        <div class="actions">
+          <button type="submit" class="button" id="cisco-apply" aria-disabled="true" aria-describedby="cisco-status">Применить описание</button>
+          <button type="button" class="button" id="cisco-undo" aria-describedby="cisco-status" hidden>Вернуть прежнее описание</button>
+        </div>
+      </form>
     </section>
   </section>
 </main>
@@ -872,15 +908,15 @@ function render() {
       form.elements.user.required=cisco;
       form.elements.web.disabled=cisco;
       form.elements.name.placeholder=cisco?"Cisco SW1":"MikroTik";
-      form.querySelector("button").textContent=cisco?"Сохранить коммутатор":"Добавить";
+      form.querySelector("button").textContent=cisco?"Сохранить устройство":"Добавить";
       byId("device-web-label").hidden=cisco;
       byId("saved-connections-title").hidden=cisco;
       byId("saved-connections-help").textContent=cisco
-        ? "Укажи адрес и SSH-логин. Для чтения нужны ключ пользователя и проверенный ключ коммутатора в настройках SSH Mac."
+        ? "Укажи адрес и SSH-логин. Для подключения нужны ключ пользователя и проверенный ключ устройства в настройках SSH Mac."
         : "Добавь адрес устройства в тестовой сети для ping, SSH или входа в его веб-интерфейс.";
     }
     if (cisco) {
-      byId("live-description").textContent="Таблица коммутации Cisco IOS и IOS XE по SSH.";
+      byId("live-description").textContent="Таблица MAC и настройка интерфейсов Cisco IOS и IOS XE по SSH.";
       renderCisco();
       return;
     }
@@ -1782,11 +1818,11 @@ byId("device-form").addEventListener("submit",async event=>{
   const result = await nativeRequest("addDevice",Object.fromEntries(new FormData(form)));
   if (showDevices(result)) {
     form.reset();
-    byId("device-feedback").textContent=addingCisco?"Коммутатор сохранён.":"Устройство добавлено.";
+    byId("device-feedback").textContent="Устройство добавлено.";
     if (addingCisco && mode==="live" && liveSource==="cisco" && result.addedDevice) {
       ciscoPicker.value=result.addedDevice;
       resetCisco();
-      ciscoNotice="Коммутатор сохранён. Можно прочитать таблицу.";
+      ciscoViews[ciscoView].notice="Устройство Cisco сохранено.";
       ciscoConnections.open=false;
       renderCisco();
       byId("cisco-read").focus();
@@ -1798,12 +1834,61 @@ byId("device-form").addEventListener("submit",async event=>{
 const ciscoPicker=byId("cisco-switch");
 const ciscoFilter=byId("cisco-filter");
 const ciscoConnections=byId("cisco-connections");
+const ciscoInterfacePicker=byId("cisco-interface");
+const ciscoDescription=byId("cisco-description");
+const ciscoDescriptionFormat=/^[A-Za-z0-9 .,_:()@/+\-]{0,240}$/;
+const ciscoModeButtons=[...document.querySelectorAll("[data-cisco-view]")];
+const ciscoViews={mac:{},interfaces:{}};
 const ciscoPageSize=100;
-let ciscoReport=null;
+let ciscoView="mac";
 let ciscoPage=0;
 let ciscoRequest=null;
-let ciscoError="";
-let ciscoNotice="";
+let ciscoUndo=null;
+let ciscoRenderedInterfaces=null;
+
+function renderCiscoInterfaces(report, reportTime, stale) {
+  if (ciscoRenderedInterfaces!==report) {
+    const previous=ciscoInterfacePicker.value;
+    const options=report.interfaces.map(row=>new Option(row.name+" · "+row.status,row.name));
+    ciscoInterfacePicker.replaceChildren(new Option("Выбери интерфейс",""),...options);
+    if (report.interfaces.some(row=>row.name===previous)) ciscoInterfacePicker.value=previous;
+    ciscoRenderedInterfaces=report;
+    ciscoDescription.value=selectedCiscoInterface()?.description ?? "";
+  }
+  byId("cisco-interface-evidence").textContent=[report.devicePrompt,"Прочитано "+reportTime,
+    counted(report.interfaces.length,{one:"интерфейс",few:"интерфейса",many:"интерфейсов"})].join(" · ");
+  let warning="";
+  if (report.unparsed) warning="Список прочитан частично. Изменение описаний недоступно.";
+  else if (!report.canEdit) warning="Доступен просмотр. Для записи нужны права настройки Cisco.";
+  else if (!report.interfaces.length) warning="Cisco вернул пустой список интерфейсов.";
+  byId("cisco-interface-warning").textContent=warning;
+  byId("cisco-interface-warning").hidden=!warning;
+  ciscoInterfacePicker.disabled=Boolean(ciscoRequest) || !report.interfaces.length;
+  const row=selectedCiscoInterface();
+  byId("cisco-interface-form").hidden=!row;
+  if (!row) return;
+  byId("cisco-interface-status").textContent=row.status;
+  byId("cisco-interface-protocol").textContent=row.protocol;
+  byId("cisco-interface-current").textContent=row.description || "Без описания";
+  const reversible=ciscoDescriptionFormat.test(row.description);
+  const valid=ciscoDescriptionFormat.test(ciscoDescription.value);
+  const ready=report.canEdit && !stale && reversible && !ciscoRequest;
+  ciscoDescription.disabled=!ready;
+  const descriptionWarning=byId("cisco-description-warning");
+  let descriptionMessage="";
+  if (!reversible) descriptionMessage="Этот формат текущего описания доступен только для просмотра.";
+  else if (!valid) descriptionMessage="Допустимы латинские буквы, цифры, пробелы и знаки . , _ : ( ) @ / + -";
+  if (descriptionWarning.textContent!==descriptionMessage) descriptionWarning.textContent=descriptionMessage;
+  descriptionWarning.hidden=!descriptionMessage;
+  byId("cisco-apply").setAttribute("aria-disabled",String(!ready || !valid || ciscoDescription.value.trim()===row.description));
+  const undo=byId("cisco-undo");
+  undo.hidden=!ciscoUndo || ciscoUndo.interface!==row.name || ciscoUndo.after!==row.description;
+  undo.setAttribute("aria-disabled",String(!ready));
+}
+
+function selectedCiscoInterface() {
+  return ciscoViews.interfaces.report?.interfaces.find(row=>row.name===ciscoInterfacePicker.value);
+}
 
 function renderCisco() {
   const prior=ciscoPicker.value;
@@ -1820,20 +1905,29 @@ function renderCisco() {
   byId("cisco-add").hidden=hasSelection;
   byId("cisco-picker-label").hidden=!hasSelection;
   ciscoPicker.disabled=Boolean(ciscoRequest);
-  const report=ciscoReport?.device===ciscoPicker.value ? ciscoReport.data : null;
+  for (const button of ciscoModeButtons) button.setAttribute("aria-pressed",String(button.dataset.ciscoView===ciscoView));
+  const {report,error,notice}=ciscoViews[ciscoView];
+  const interfaces=ciscoView==="interfaces";
   const read=byId("cisco-read");
   read.hidden=!hasSelection;
   read.setAttribute("aria-disabled",String(Boolean(ciscoRequest)));
-  read.textContent=report?"Обновить таблицу":"Прочитать таблицу";
+  read.textContent=interfaces
+    ? (report?"Обновить интерфейсы":"Прочитать интерфейсы")
+    : (report?"Обновить таблицу":"Прочитать таблицу");
   const status=byId("cisco-status");
   const reportTime=report && new Date(report.checkedAt).toLocaleString("ru-RU");
-  let message=ciscoError || ciscoNotice;
-  if (ciscoRequest) message="Читаю таблицу по SSH…";
-  else if (ciscoError && report) message=message+" Показаны данные от "+reportTime+".";
-  status.classList.toggle("failed",Boolean(ciscoError) && !ciscoRequest);
+  let message=error || notice || "";
+  if (ciscoRequest) message=ciscoRequest.progress;
+  else if (error && report) message=message+" Показаны данные от "+reportTime+".";
+  status.classList.toggle("failed",Boolean(error) && !ciscoRequest);
   if (status.textContent!==message) status.textContent=message;
-  byId("cisco-results").hidden=!report;
+  byId("cisco-results").hidden=interfaces || !report;
+  byId("cisco-interface-panel").hidden=!interfaces || !report;
   if (!report) return;
+  if (interfaces) {
+    renderCiscoInterfaces(report,reportTime,Boolean(error));
+    return;
+  }
   const info=[report.devicePrompt,report.command,"Прочитано "+reportTime,
     counted(report.entries.length,{one:"запись",few:"записи",many:"записей"})];
   byId("cisco-evidence").textContent=info.join(" · ");
@@ -1876,14 +1970,48 @@ function renderCisco() {
 }
 
 function resetCisco(error="") {
-  ciscoReport=null;
+  for (const view of Object.values(ciscoViews)) Object.assign(view,{report:null,error,notice:""});
   ciscoRequest=null;
-  ciscoError=error;
-  ciscoNotice="";
+  ciscoUndo=null;
+  ciscoRenderedInterfaces=null;
+  ciscoInterfacePicker.value="";
+  ciscoDescription.value="";
   ciscoPage=0;
   ciscoFilter.value="";
 }
 
+async function requestCisco(action, progress, fields={}, undo=false) {
+  const device=ciscoPicker.value;
+  if (ciscoRequest || !device) return;
+  const request={action,progress};
+  const state=ciscoViews[ciscoView];
+  ciscoRequest=request;
+  state.error="";
+  state.notice="";
+  renderCisco();
+  const result=await nativeRequest(action,{device,...fields});
+  if (ciscoRequest!==request) return;
+  ciscoRequest=null;
+  if (device===ciscoPicker.value) {
+    if (result.report) {
+      state.report=result.report;
+      const change=result.report.change;
+      if (change) {
+        ciscoUndo=undo?null:change;
+        state.notice=undo?"Прежнее описание восстановлено и прочитано с Cisco.":"Cisco подтвердил новое описание.";
+      } else {
+        state.notice=action==="ciscoDescription"?"Текущее описание уже совпадает с указанным."
+          : action==="ciscoMAC" && !result.report.recognized?"Получен исходный ответ Cisco.":"Чтение завершено.";
+      }
+    } else state.error=result.error || "Ответ Cisco не получен. Перечитай данные устройства.";
+  }
+  renderCisco();
+}
+
+for (const button of ciscoModeButtons) button.addEventListener("click",()=>{
+  ciscoView=button.dataset.ciscoView;
+  renderCisco();
+});
 byId("cisco-add").addEventListener("click",()=>{
   ciscoConnections.open=true;
   byId("device-form").elements.name.focus();
@@ -1892,24 +2020,30 @@ ciscoPicker.addEventListener("change",()=>{resetCisco();renderCisco();});
 ciscoFilter.addEventListener("input",()=>{ciscoPage=0;renderCisco();});
 byId("cisco-prev").addEventListener("click",()=>{ciscoPage--;renderCisco();});
 byId("cisco-next").addEventListener("click",()=>{ciscoPage++;renderCisco();});
-byId("cisco-read").addEventListener("click",async()=>{
-  const device=ciscoPicker.value;
-  if (ciscoRequest || !device) return;
-  const request={device};
-  ciscoRequest=request;
-  ciscoError="";
-  ciscoNotice="";
+byId("cisco-read").addEventListener("click",()=>{
+  if (ciscoView==="interfaces") requestCisco("ciscoInterfaces","Читаю интерфейсы по SSH…");
+  else requestCisco("ciscoMAC","Читаю таблицу по SSH…");
+});
+ciscoInterfacePicker.addEventListener("change",()=>{
+  ciscoDescription.value=selectedCiscoInterface()?.description ?? "";
   renderCisco();
-  const result=await nativeRequest("ciscoMAC",{device});
-  if (ciscoRequest!==request) return;
-  ciscoRequest=null;
-  if (device===ciscoPicker.value) {
-    if (result.report) {
-      ciscoReport={device,data:result.report};
-      ciscoNotice=result.report.recognized?"Чтение завершено.":"Получен исходный ответ Cisco.";
-    } else ciscoError=result.error || "Ответ Cisco не получен.";
-  }
-  renderCisco();
+});
+ciscoDescription.addEventListener("input",renderCisco);
+byId("cisco-interface-form").addEventListener("submit",event=>{
+  event.preventDefault();
+  if (byId("cisco-apply").getAttribute("aria-disabled")==="true") return;
+  const row=selectedCiscoInterface();
+  if (!row) return;
+  requestCisco("ciscoDescription","Применяю описание и перечитываю его по SSH…",{
+    interface:row.name,expected:row.description,description:ciscoDescription.value.trim()
+  });
+});
+byId("cisco-undo").addEventListener("click",()=>{
+  const button=byId("cisco-undo");
+  if (button.hidden || button.getAttribute("aria-disabled")==="true" || !ciscoUndo) return;
+  requestCisco("ciscoDescription","Возвращаю прежнее описание и перечитываю его по SSH…",{
+    interface:ciscoUndo.interface,expected:ciscoUndo.after,description:ciscoUndo.before
+  },true);
 });
 
 let discoveryTimer = null;
@@ -2036,7 +2170,11 @@ window.netSwarmNetworkChanged=()=>{
   knownPingPeers.clear();
   lastMACByHost.clear();
   deviceResults.clear();
-  if (ciscoReport || ciscoRequest) resetCisco("Сеть Mac сменилась. Прочитай таблицу после подключения к стенду.");
+  if (ciscoRequest || Object.values(ciscoViews).some(view=>view.report)) {
+    resetCisco(ciscoRequest?.action==="ciscoDescription"
+      ? "Сеть Mac сменилась во время изменения. Перечитай описание после подключения к стенду."
+      : "Сеть Mac сменилась. Перечитай данные после подключения к стенду.");
+  }
   if (mode==="live" && liveSource==="cisco") renderCisco();
   if (defenderSource==="lan") {
     defenderSource="";

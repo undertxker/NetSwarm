@@ -812,12 +812,25 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             ], limaHome: lab.home, id: id)
         case "listDevices":
             reply(id, ["devices": try encodedDevices(devices)])
-        case "ciscoMAC":
+        case "ciscoMAC", "ciscoInterfaces", "ciscoDescription":
             guard let key = UUID(uuidString: field("device", in: data)),
                   let device = devices.first(where: { $0.id == key }), !device.user.isEmpty else {
                 throw OperationError("Выбери сохранённое подключение к Cisco с SSH-логином.")
             }
-            readCiscoMAC(device, id: id)
+            var arguments: [String] = []
+            if action == "ciscoDescription" {
+                guard let interface = data["interface"] as? String, !interface.isEmpty, interface.utf8.count <= 96,
+                      let expected = data["expected"] as? String, expected.utf8.count <= 240,
+                      let description = data["description"] as? String, description.utf8.count <= 240,
+                      [interface, expected, description].allSatisfy({ !$0.utf8.contains(0) }) else {
+                    throw OperationError("Проверь выбранный интерфейс и описание.")
+                }
+                arguments = ["--operation", "description", "--interface=" + interface,
+                             "--expected=" + expected, "--description=" + description]
+            } else if action == "ciscoInterfaces" {
+                arguments = ["--operation", "interfaces"]
+            }
+            requestCisco(device, action: action, arguments: arguments, id: id)
         case "agentSetup":
             reply(id, agentSetup())
         case "upkeepStatus", "upkeepLocal", "upkeepPick", "upkeepConnect":
@@ -958,26 +971,51 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         selectedAgentInput ?? Bundle.main.resourceURL?.appendingPathComponent("agent-example", isDirectory: true)
     }
 
-    private func readCiscoMAC(_ device: Device, id: String) {
+    private func requestCisco(_ device: Device, action: String, arguments: [String], id: String) {
         let epoch = networkEpoch
         ciscoQueue.async { [weak self] in
             guard let self else { return }
+            let stillSelected = DispatchQueue.main.sync {
+                self.networkEpoch == epoch && self.devices.contains { $0.id == device.id }
+            }
+            guard stillSelected else {
+                DispatchQueue.main.async {
+                    self.reply(id, ["error": "Сеть или список подключений изменились. Выбери устройство заново."])
+                }
+                return
+            }
             let result: [String: Any]
             do {
                 guard let script = Bundle.main.url(forResource: "cisco_switch", withExtension: "py") else {
                     throw OperationError("Модуль Cisco отсутствует в сборке NetSwarm.")
                 }
-                let output = try runCommand(URL(fileURLWithPath: "/usr/bin/python3"),
+                let output: CommandOutput
+                do {
+                    output = try runCommand(URL(fileURLWithPath: "/usr/bin/python3"),
                                             ["-B", script.path, "--host", device.host, "--user", device.user,
-                                             "--port", String(device.port)], timeout: 34)
+                                             "--port", String(device.port)] + arguments, timeout: 34)
+                } catch {
+                    if action == "ciscoDescription" {
+                        throw OperationError("Изменение не подтверждено. Перечитай интерфейсы перед повтором. " + error.localizedDescription)
+                    }
+                    throw error
+                }
                 guard output.status == 0 else {
                     let detail = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                    throw OperationError(detail.isEmpty ? "Cisco не вернул таблицу MAC." : String(detail.prefix(700)))
+                    throw OperationError(detail.isEmpty ? "Cisco не вернул результат. Перечитай данные устройства." : String(detail.prefix(700)))
                 }
-                guard let report = try JSONSerialization.jsonObject(with: output.stdout) as? [String: Any],
-                      report["entries"] is [[String: Any]], report["raw"] is String,
-                      report["recognized"] is Bool, report["checkedAt"] is String else {
+                guard let report = try? JSONSerialization.jsonObject(with: output.stdout) as? [String: Any],
+                      report["checkedAt"] is String else {
                     throw OperationError("Ответ Cisco не удалось разобрать.")
+                }
+                if action == "ciscoMAC" {
+                    guard report["entries"] is [[String: Any]], report["raw"] is String, report["recognized"] is Bool else {
+                        throw OperationError("Ответ Cisco не содержит таблицы MAC.")
+                    }
+                } else {
+                    guard report["interfaces"] is [[String: Any]], report["unparsed"] is Int, report["canEdit"] is Bool else {
+                        throw OperationError("Ответ Cisco не содержит списка интерфейсов. Перечитай данные устройства.")
+                    }
                 }
                 result = ["report": report]
             } catch {
@@ -986,7 +1024,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 guard self.networkEpoch == epoch else {
-                    self.reply(id, ["error": "Сеть Mac сменилась. Обнови таблицу после подключения к стенду."])
+                    self.reply(id, ["error": "Сеть Mac сменилась. Перечитай данные после подключения к стенду."])
                     return
                 }
                 self.reply(id, result)
