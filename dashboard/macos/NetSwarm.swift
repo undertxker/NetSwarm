@@ -926,14 +926,39 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             probeQueue.async { [self] in
                 reply(id, LLDP.topology(sources.map(LLDP.read)))
             }
-        case "addDevice":
+        case "addDevice", "managementSSH", "managementCisco":
             let device = Device(id: UUID(), name: field("name", in: data), host: field("host", in: data),
                                 user: field("user", in: data), port: Int(field("port", in: data)) ?? 0,
-                                web: field("web", in: data))
+                                web: action == "addDevice" ? field("web", in: data) : nil)
             guard device.isValid else {
                 throw OperationError("Проверь имя, IP или DNS-адрес, SSH-логин и порт от 1 до 65535.")
             }
-            try saveDevices(devices + [device], id: id, added: device.id)
+            if action == "managementSSH" {
+                try openSSH(device, id: id)
+            } else if action == "managementCisco" {
+                guard !device.user.isEmpty else { throw OperationError("Укажи SSH-логин для Cisco.") }
+                if let saved = devices.first(where: {
+                    $0.host.caseInsensitiveCompare(device.host) == .orderedSame &&
+                    $0.user == device.user && $0.port == device.port
+                }) {
+                    reply(id, ["devices": try encodedDevices(devices), "addedDevice": saved.id.uuidString])
+                } else {
+                    try saveDevices(devices + [device], id: id, added: device.id)
+                }
+            } else {
+                try saveDevices(devices + [device], id: id, added: device.id)
+            }
+        case "managementWeb":
+            let input = field("url", in: data)
+            let invalidCharacters = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+            guard input.utf8.count <= 2048, input.rangeOfCharacter(from: invalidCharacters) == nil,
+                  let address = URLComponents(string: input), let scheme = address.scheme?.lowercased(),
+                  ["https", "http"].contains(scheme), let host = address.host, !host.isEmpty,
+                  address.user == nil, address.password == nil,
+                  address.port.map({ (1...65535).contains($0) }) ?? true, let url = address.url else {
+                throw OperationError("Укажи адрес веб-панели с https:// или http://, без логина и пароля в адресе.")
+            }
+            try openBrowser(url, id: id)
         case "removeDevice", "ping", "ssh", "web":
             guard let value = data["device"] as? String, let key = UUID(uuidString: value),
                   let device = devices.first(where: { $0.id == key }) else {
@@ -943,11 +968,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             case "removeDevice":
                 try saveDevices(devices.filter { $0.id != key }, id: id)
             case "ssh":
-                guard !device.user.isEmpty else { throw OperationError("SSH-логин не указан.") }
-                try openTerminal(URL(fileURLWithPath: "/usr/bin/ssh"), arguments: [
-                    "-o", "StrictHostKeyChecking=ask", "-o", "ConnectTimeout=8",
-                    "-p", String(device.port), device.user + "@" + device.host
-                ], id: id)
+                try openSSH(device, id: id)
             case "web":
                 guard let scheme = device.web, !scheme.isEmpty else {
                     throw OperationError("Веб-интерфейс не указан.")
@@ -955,10 +976,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 var address = URLComponents()
                 address.scheme = scheme
                 address.host = device.ipv6 ? "[" + device.host + "]" : device.host
-                guard let url = address.url, NSWorkspace.shared.open(url) else {
-                    throw OperationError("Не удалось открыть адрес в браузере.")
-                }
-                reply(id, ["ok": true])
+                guard let url = address.url else { throw OperationError("Не удалось разобрать адрес веб-интерфейса.") }
+                try openBrowser(url, id: id)
             default:
                 checkPing(device, id: id)
             }
@@ -1970,6 +1989,19 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         var result = ["devices": json]
         result["addedDevice"] = added?.uuidString
         reply(id, result)
+    }
+
+    private func openSSH(_ device: Device, id: String) throws {
+        guard !device.user.isEmpty else { throw OperationError("Укажи SSH-логин.") }
+        try openTerminal(URL(fileURLWithPath: "/usr/bin/ssh"), arguments: [
+            "-o", "StrictHostKeyChecking=ask", "-o", "ConnectTimeout=8",
+            "-p", String(device.port), "-l", device.user, "--", device.host
+        ], id: id)
+    }
+
+    private func openBrowser(_ url: URL, id: String) throws {
+        guard NSWorkspace.shared.open(url) else { throw OperationError("Не удалось открыть адрес в браузере.") }
+        reply(id, ["ok": true])
     }
 
     private func openTerminal(_ executable: URL, arguments: [String], limaHome: URL? = nil, id: String) throws {

@@ -185,6 +185,18 @@ h3 {font-size:15px}
 #cisco-interface-panel dd {margin:0;min-width:0;overflow-wrap:anywhere}
 #cisco-interface-panel dl {display:grid;grid-template-columns:minmax(118px,max-content) 1fr;gap:5px 12px;margin:12px 0;color:var(--text)}
 #cisco-interface-panel dt {color:var(--mute)}
+.management-panel {width:min(680px,calc(100% - 32px));max-height:calc(100% - 32px);padding:18px;color:var(--text)}
+.management-panel[open] {display:block}
+.management-panel::backdrop {background:#0b1427bf}
+.management-heading {display:flex;align-items:start;justify-content:space-between;gap:12px}
+.management-heading h2 {overflow-wrap:anywhere}
+.management-heading .mono {margin-top:4px}
+.management-panel form {display:grid;gap:10px;padding-top:14px;margin-top:14px;border-top:1px solid var(--edge)}
+.management-fields {display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:10px}
+.management-panel label {display:grid;gap:4px;color:var(--mute);font-size:13px;min-width:0}
+.management-panel input {width:100%;min-width:0;padding:7px 8px;font:inherit;color:var(--text);background:var(--field);border:1px solid var(--edge);border-radius:5px}
+.management-panel .primary {border-color:var(--accent);background:var(--accent);color:var(--ink);font-weight:650}
+#management-status:not(:empty) {margin-top:12px}
 .agent-toolbar {display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px}
 .agent-switch {width:fit-content;margin:16px 0}
 .duel-picker {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
@@ -348,6 +360,7 @@ h3 {font-size:15px}
       <button type="button" class="button action" id="toggle-live" aria-describedby="lab-action-status" hidden></button>
       <button type="button" class="button action" id="open-node" hidden>Открыть терминал узла</button>
       <button type="button" class="button action" id="ping-peer" hidden>Проверить связь</button>
+      <button type="button" class="button action" id="manage-equipment" aria-haspopup="dialog" hidden>Управление устройством</button>
       <button type="button" class="button action" id="configure-peer" hidden>Настроить подключение</button>
       <button type="button" class="button action" id="configure-equipment" hidden>Добавить в опрос SNMP</button>
     </section>
@@ -468,6 +481,29 @@ h3 {font-size:15px}
       </form>
     </section>
   </section>
+  <dialog class="surface management-panel" id="management-panel" role="dialog" aria-labelledby="management-name" aria-describedby="management-address" hidden>
+    <div class="management-heading">
+      <div><h2 id="management-name"></h2><p class="meta mono" id="management-address"></p></div>
+      <button type="button" class="button" id="management-close">Закрыть</button>
+    </div>
+    <form id="management-ssh" autocomplete="off">
+      <h3>Подключение по SSH</h3>
+      <div class="management-fields">
+        <label>SSH-логин<input name="user" maxlength="64" required autocapitalize="off" spellcheck="false"></label>
+        <label>SSH-порт<input name="port" type="number" min="1" max="65535" value="22" required></label>
+      </div>
+      <div class="actions">
+        <button type="submit" class="button primary">Открыть SSH</button>
+        <button type="button" class="button" id="management-cisco">Интерфейсы Cisco</button>
+      </div>
+    </form>
+    <form id="management-web" autocomplete="off">
+      <h3>Веб-панель устройства</h3>
+      <label>Адрес веб-панели<input name="url" inputmode="url" maxlength="2048" required autocapitalize="off" spellcheck="false"></label>
+      <div class="actions"><button type="submit" class="button">Открыть в браузере</button></div>
+    </form>
+    <p class="meta" id="management-status" role="status"></p>
+  </dialog>
 </main>
 <main id="editor-page" class="editor" hidden>
   <div class="editor-top">
@@ -1081,7 +1117,8 @@ function lanBoard() {
     if (info.role==="gateway") {
       peer.gateway=true;
       peer.detail="Шлюз локальной сети";
-      if (info.host.includes(".")) peer.managementHost ??= info.host;
+      if (!info.host.includes(":")) peer.managementHost ??= info.host;
+      peer.gatewayHost ??= info.host;
     }
     if (info.reachability && !peer.local) (peer.cacheEntries ??= []).push(info);
     const readAt=info.source==="Ping"?automaticProbes.get(info.host)?.at:hardwareCheckedAt;
@@ -1435,7 +1472,10 @@ function renderLive() {
   ping.hidden=!mac || isLima || cable || !selectedItem?.pingHost;
   ping.disabled=!!selectedItem?.probe?.busy;
   ping.textContent=ping.disabled ? "Проверяю…" : "Проверить связь";
-  byId("configure-peer").hidden=isLima || cable || !selectedItem?.host || selectedItem.local;
+  const manage=byId("manage-equipment");
+  manage.hidden=!mac || isLima || !managementHost(selectedItem);
+  manage.textContent=selectedItem?.gateway?"Управление маршрутизатором":"Управление устройством";
+  byId("configure-peer").hidden=isLima || cable || !selectedItem?.host || selectedItem.local || !manage.hidden;
   byId("configure-equipment").hidden=isLima || cable || !selectedItem?.managementHost ||
     hardware.sources.some(source=>source.host===selectedItem.managementHost);
 }
@@ -1488,6 +1528,10 @@ function liveCableOff(item) {
 }
 function currentLiveItem() {
   return [...liveBoard.devices,...liveBoard.cables].find(item=>item.id===selectedLive[liveSource]);
+}
+function managementHost(item) {
+  if (!item || "a" in item || item.local || !(item.equipment || item.gateway)) return "";
+  return item.managementHost || item.gatewayHost || item.host || "";
 }
 function formatMACPrefix(prefix,registry) {
   const address=prefix?.match(/.{1,2}/g)?.join(":");
@@ -1597,17 +1641,19 @@ byId("ping-peer").addEventListener("click",async()=>{
   neighborProbes.set(item.id,completedNeighborProbe(probe,result));
   render();
 });
-for (const button of document.querySelectorAll("[data-live-source]")) {
+const liveSourceButtons=[...document.querySelectorAll("[data-live-source]")];
+function selectLiveSource(source) {
+  if (liveSource===source) return;
+  liveSource=source;
+  for (const button of liveSourceButtons) {
+    button.setAttribute("aria-pressed",String(button.dataset.liveSource===source));
+  }
+  syncLive();
+  render();
+}
+for (const button of liveSourceButtons) {
   if (button.dataset.liveSource!=="lima") button.hidden=!mac;
-  button.addEventListener("click",()=>{
-    if (liveSource===button.dataset.liveSource) return;
-    liveSource=button.dataset.liveSource;
-    for (const option of document.querySelectorAll("[data-live-source]")) {
-      option.setAttribute("aria-pressed",String(option.dataset.liveSource===liveSource));
-    }
-    syncLive();
-    render();
-  });
+  button.addEventListener("click",()=>selectLiveSource(button.dataset.liveSource));
 }
 byId("refresh-live").addEventListener("click",()=>{
   if (liveSource==="lima") {
@@ -1650,6 +1696,112 @@ byId("configure-peer").addEventListener("click",()=>{
   if (["_http._tcp.","_https._tcp."].includes(detected?.type)) form.elements.web.value=detected.type.includes("https")?"https":"http";
   form.elements.name.focus();
 });
+const managementPanel=byId("management-panel");
+const managementSSH=byId("management-ssh");
+const managementWeb=byId("management-web");
+const managementButtons=managementPanel.querySelectorAll("form button");
+let managementSelection=null;
+
+function managementStatus(message,error=false) {
+  const status=byId("management-status");
+  status.textContent=message;
+  status.classList.toggle("failed",error);
+}
+
+byId("manage-equipment").addEventListener("click",()=>{
+  if (!mac || liveSource!=="lan" || managementPanel.hasAttribute("open")) return;
+  const item=currentLiveItem();
+  const host=managementHost(item);
+  if (!host) return;
+  const name=(item.name ?? "").trim().slice(0,80) || host;
+  managementSelection={host,name,busy:false};
+  managementSSH.reset();
+  for (const button of managementButtons) button.disabled=false;
+  const service=item.connection;
+  const servicePort=Number(service?.port);
+  const serviceMatches=Number.isInteger(servicePort) && servicePort>=1 && servicePort<=65535 &&
+    (service.host===host || service.addresses?.split(",").includes(host));
+  if (serviceMatches && service.type==="_ssh._tcp.") managementSSH.elements.port.value=servicePort;
+  const webHost=host.includes(":")?"["+host.replace("%","%25")+"]":host;
+  const webPort=serviceMatches && service.type==="_https._tcp." && servicePort!==443?":"+servicePort:"";
+  managementWeb.elements.url.value="https://"+webHost+webPort+"/";
+  byId("management-name").textContent=name;
+  byId("management-address").textContent=host;
+  managementStatus("");
+  managementPanel.hidden=false;
+  if (typeof managementPanel.showModal==="function") managementPanel.showModal();
+  else managementPanel.setAttribute("open","");
+  managementSSH.elements.user.focus();
+});
+function closeManagement() {
+  managementSelection=null;
+  if (managementPanel.open && typeof managementPanel.close==="function") managementPanel.close();
+  else managementPanel.removeAttribute("open");
+  managementPanel.hidden=true;
+}
+byId("management-close").addEventListener("click",()=>{
+  closeManagement();
+  byId("manage-equipment").focus();
+});
+managementPanel.addEventListener("close",()=>{
+  if (!managementPanel.open) closeManagement();
+});
+
+async function manageDevice(action,data,progress) {
+  const selection=managementSelection;
+  if (!selection || selection.busy || !managementPanel.hasAttribute("open")) return null;
+  selection.busy=true;
+  for (const button of managementButtons) button.disabled=true;
+  managementStatus(progress);
+  const result=await nativeRequest(action,data);
+  if (managementSelection!==selection || !managementPanel.hasAttribute("open")) return null;
+  selection.busy=false;
+  for (const button of managementButtons) button.disabled=false;
+  if (result.error) {
+    managementStatus(result.error,true);
+    return null;
+  }
+  return result;
+}
+
+async function openManagementSSH(cisco) {
+  if (!managementSelection) return;
+  const {host,name}=managementSelection;
+  const {user,port}=Object.fromEntries(new FormData(managementSSH));
+  const result=await manageDevice(cisco?"managementCisco":"managementSSH",{host,name,user,port},
+    cisco?"Открываю настройки Cisco…":"Открываю Терминал…");
+  if (!result) return;
+  if (cisco) {
+    if (!result.addedDevice || !showDevices(result)) {
+      managementStatus("Подключение Cisco не найдено. Проверь адрес и SSH-логин.",true);
+      return;
+    }
+    closeManagement();
+    ciscoView="interfaces";
+    selectLiveSource("cisco");
+    if (ciscoPicker.value!==result.addedDevice) {
+      ciscoPicker.value=result.addedDevice;
+      resetCisco();
+    }
+    ciscoConnections.open=false;
+    renderCisco();
+    byId("cisco-read").focus();
+  } else managementStatus("SSH открыт в Терминале.");
+}
+managementSSH.addEventListener("submit",event=>{
+  event.preventDefault();
+  openManagementSSH(false);
+});
+byId("management-cisco").addEventListener("click",()=>{
+  if (managementSSH.reportValidity()) openManagementSSH(true);
+});
+
+managementWeb.addEventListener("submit",async event=>{
+  event.preventDefault();
+  const result=await manageDevice("managementWeb",{url:managementWeb.elements.url.value.trim()},"Открываю браузер…");
+  if (result) managementStatus("Адрес веб-панели передан браузеру.");
+});
+
 async function labAction(action,data,message) {
   if (labBusy) return;
   labBusy=true;
@@ -2163,6 +2315,7 @@ autoDiscoverLAN.addEventListener("change",()=>{
   render();
 });
 window.netSwarmNetworkChanged=()=>{
+  if (managementSelection) closeManagement();
   hardware={neighbors:[],sources:[],nodes:[],links:[],forwarding:[],dnsNames:{}};
   hardwareCheckedAt=null;
   neighborProbes.clear();
