@@ -408,11 +408,11 @@ enum LLDP {
         return addresses
     }
 
-    private static func roles(_ value: String?) -> String? {
+    private static func enabledCapabilities(_ value: String?) -> String? {
         guard let mask = bytes(value)?.first else { return nil }
-        let roles = [(0x08, "Маршрутизатор"), (0x20, "Коммутатор"), (0x10, "Точка доступа")]
-            .compactMap { bit, label in Int(mask) & bit != 0 ? label : nil }
-        return roles.isEmpty ? nil : roles.joined(separator: " / ")
+        return [(0x08, "router"), (0x20, "bridge"), (0x10, "wlan")]
+            .compactMap { bit, capability in Int(mask) & bit != 0 ? capability : nil }
+            .joined(separator: ",")
     }
 
     private static func learnedMACs(_ output: String, device: String) -> [[String: String]] {
@@ -436,7 +436,7 @@ enum LLDP {
             throw OperationError("Устройство не вернуло идентификатор LLDP-MIB.")
         }
         local["host"] = host
-        local["role"] = roles(entries["3.6.0"])
+        local["capabilities"] = enabledCapabilities(entries["3.6.0"])
         var nodes: [[String: String]] = [local]
         var links: [[String: Any]] = []
         let management = managementAddresses(entries)
@@ -452,7 +452,7 @@ enum LLDP {
             let localPort = port(entries["3.7.1.3." + portNumber], subtype: entries["3.7.1.2." + portNumber])
                 ?? "LLDP-порт " + portNumber
             remote["managementIP"] = management[row]
-            remote["role"] = roles(entries["4.1.1.12." + row])
+            remote["capabilities"] = enabledCapabilities(entries["4.1.1.12." + row])
             nodes.append(remote)
             links.append(["a": localID, "b": remoteID, "ports": [localPort, remotePort]])
         }
@@ -476,8 +476,12 @@ enum LLDP {
                 entry["checkedAt"] = checkedAt
                 return entry
             })
-            for node in report.nodes {
+            for var node in report.nodes {
                 guard let id = node["id"] else { continue }
+                if node["capabilities"] != nil {
+                    node["capabilitiesSource"] = report.host
+                    node["capabilitiesCheckedAt"] = checkedAt
+                }
                 let existing = nodes[id] ?? [:]
                 nodes[id] = existing.merging(node) { current, new in
                     node["host"] != nil || existing["host"] == nil ? new : current
@@ -1860,7 +1864,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 guard fields.count >= 4, fields[0] == "default", interfaces.contains(String(fields[3])),
                       let address = fields[1].split(separator: "%").first,
                       IPv4Address(String(address)) != nil || IPv6Address(String(address)) != nil else { return nil }
-                return ["host": String(fields[1]), "interface": String(fields[3]), "name": "Маршрутизатор",
+                return ["host": String(fields[1]), "interface": String(fields[3]), "name": "Шлюз Mac",
                         "role": "gateway", "source": "Маршрутизация"]
             }
         }
@@ -1881,7 +1885,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             let reachability = !legacy && (fields[2] == "expired" || fields[3] == "expired") ? "stale" : "cached"
             var entry = ["host": host, "interface": interface, "mac": mac, "source": "ARP", "reachability": reachability]
             if gateway {
-                entry["name"] = "Маршрутизатор"
+                entry["name"] = "Шлюз Mac"
                 entry["role"] = "gateway"
             }
             neighbors.append(entry)
@@ -1899,7 +1903,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                          "source": "NDP", "reachability": reachability]
             let key = String(fields[0]) + "|" + String(fields[2])
             if gatewayKeys.contains(key) {
-                entry["name"] = "Маршрутизатор"
+                entry["name"] = "Шлюз Mac"
                 entry["role"] = "gateway"
             }
             neighbors.append(entry)

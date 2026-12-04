@@ -153,6 +153,9 @@ h3 {font-size:15px}
 .live-diagram .link.down::after {border-color:var(--down-line);border-top-style:dashed}
 .live-empty {display:grid;place-items:center;min-height:228px;padding:25px;text-align:center;color:var(--mute)}
 .live-panel .meta {overflow-wrap:anywhere}
+.live-role {width:100%;border-left:2px solid var(--edge);padding:3px 9px}
+.live-role strong {display:block;font-size:13px}
+.live-role p {font-size:12px;white-space:pre-line}
 .live-ports {list-style:none;margin:0;padding:0;display:grid;gap:7px;max-height:245px;overflow:auto}
 .live-ports li {border-top:1px solid var(--edge);padding-top:7px;overflow-wrap:anywhere}
 .live-ports li small {display:block;color:var(--mute)}
@@ -356,6 +359,10 @@ h3 {font-size:15px}
       <label class="picker">Элемент карты<select id="live-picker"></select></label>
       <h2 id="live-selection"></h2>
       <p class="meta" id="live-selection-state" role="status"></p>
+      <div class="live-role" id="live-role" hidden>
+        <strong id="live-role-name"></strong>
+        <p class="meta" id="live-role-evidence"></p>
+      </div>
       <ul class="live-ports" id="live-ports"></ul>
       <button type="button" class="button action" id="toggle-live" aria-describedby="lab-action-status" hidden></button>
       <button type="button" class="button action" id="open-node" hidden>Открыть терминал узла</button>
@@ -495,6 +502,7 @@ h3 {font-size:15px}
       <div class="actions">
         <button type="submit" class="button primary">Открыть SSH</button>
         <button type="button" class="button" id="management-cisco">Интерфейсы Cisco</button>
+        <button type="button" class="button" id="management-cisco-mac" hidden>Таблица MAC Cisco</button>
       </div>
     </form>
     <form id="management-web" autocomplete="off">
@@ -1069,7 +1077,7 @@ function lanBoard() {
   const devices = hardware.nodes.map(node=>{
     const managementHost = node.host || node.managementIP;
     return {...node,host:managementHost,managementHost,equipment:true,
-      caption:node.role || managementHost || "LLDP",detail:"Обнаружен по LLDP",state:true,observations:[]};
+      caption:managementHost || "LLDP",detail:"Обнаружен по LLDP",state:true,observations:[]};
   });
   const chassis = new Map(devices.filter(node=>node.mac).map(node=>[node.mac,node]));
   const addresses = new Map(devices.filter(node=>node.host).map(node=>[node.host,node]));
@@ -1116,9 +1124,10 @@ function lanBoard() {
     if (info.type && !["_device-info._tcp.","_airplay._tcp.","_rfb._tcp."].includes(info.type)) peer.connection=info;
     if (info.role==="gateway") {
       peer.gateway=true;
-      peer.detail="Шлюз локальной сети";
+      peer.detail="Шлюз для маршрута Mac";
       if (!info.host.includes(":")) peer.managementHost ??= info.host;
       peer.gatewayHost ??= info.host;
+      (peer.defaultRoutes ??= new Map()).set(info.host+"|"+info.interface,[info.host,info.interface]);
     }
     if (info.reachability && !peer.local) (peer.cacheEntries ??= []).push(info);
     const readAt=info.source==="Ping"?automaticProbes.get(info.host)?.at:hardwareCheckedAt;
@@ -1177,6 +1186,7 @@ function lanBoard() {
   const forwarding=new Map();
   for (const entry of hardware.forwarding ?? []) {
     const bridge = byID.get(entry.device), peer = chassis.get(entry.mac);
+    if (bridge && (bridge.bridgeEvidence?.checkedAt ?? "")<=(entry.checkedAt ?? "")) bridge.bridgeEvidence=entry;
     if (!bridge || !peer || bridge===peer || confirmed.has(cableKey(bridge.id,peer.id))) continue;
     const id="forwarding:"+cableKey(bridge.id,entry.mac);
     if ((forwarding.get(id)?.checkedAt ?? "")>(entry.checkedAt ?? "")) continue;
@@ -1446,6 +1456,16 @@ function renderLive() {
     : "Нажми на устройство или кабель на карте.";
   if (panelStatus.textContent!==description) panelStatus.textContent=description;
   panelStatus.classList.toggle("failed",!!selectedItem?.noReply);
+  const role=!isLima && selectedItem && !cable && !selectedItem.local ? equipmentRole(selectedItem) : null;
+  byId("live-role").hidden=!role;
+  if (role) {
+    const roleName=byId("live-role-name");
+    const evidence=byId("live-role-evidence");
+    if (roleName.textContent!==role.name) roleName.textContent=role.name;
+    roleName.hidden=role.name===selectedItem.name;
+    if (evidence.textContent!==role.evidence) evidence.textContent=role.evidence;
+    evidence.hidden=!role.evidence;
+  }
   const rows = selectedItem ? liveDetails(selectedItem,cable,isLima) : [];
   const details=byId("live-ports");
   const detailsSignature=JSON.stringify(rows);
@@ -1474,7 +1494,7 @@ function renderLive() {
   ping.textContent=ping.disabled ? "Проверяю…" : "Проверить связь";
   const manage=byId("manage-equipment");
   manage.hidden=!mac || isLima || !managementHost(selectedItem);
-  manage.textContent=selectedItem?.gateway?"Управление маршрутизатором":"Управление устройством";
+  manage.textContent=role?.action ?? "Управление устройством";
   byId("configure-peer").hidden=isLima || cable || !selectedItem?.host || selectedItem.local || !manage.hidden;
   byId("configure-equipment").hidden=isLima || cable || !selectedItem?.managementHost ||
     hardware.sources.some(source=>source.host===selectedItem.managementHost);
@@ -1503,7 +1523,7 @@ function liveDetails(item,cable,isLima) {
   }),...(item.source?[["Источник LLDP по SNMP",item.source]]:[]),
   ...(item.checkedAt?[["Опрос оборудования",observationTime(item.checkedAt)]]:[])];
   return [...(item.host ? [[item.equipment && item.managementHost ? "IPv4 управления" : "Адрес",item.host]] : []),
-    ...(item.role ? [["Роль по LLDP",item.role]] : []),...(item.mac ? [["MAC",item.mac]] : []),
+    ...(item.mac ? [["MAC",item.mac]] : []),
     ...(item.model ? [["Модель по Bonjour",item.model]] : []),
     ...(item.macPrefix ? [["OUI / префикс IEEE",formatMACPrefix(item.macPrefix,item.macRegistry)]] : []),
     ...(macVendorLabel(item) ? [["Производитель",macVendorLabel(item)]] : []),
@@ -1528,6 +1548,41 @@ function liveCableOff(item) {
 }
 function currentLiveItem() {
   return [...liveBoard.devices,...liveBoard.cables].find(item=>item.id===selectedLive[liveSource]);
+}
+const lldpCapabilityLabels={router:"Router (R)",bridge:"Bridge (B)",wlan:"WLAN Access Point (W)"};
+const lanRoleLabels={
+  router:["Маршрутизатор","Управление маршрутизатором"],
+  switch:["Коммутатор","Управление коммутатором"],
+  combined:["Маршрутизация и коммутация","Управление устройством"],
+  accessPoint:["Точка доступа","Управление устройством"],
+  gateway:["Шлюз Mac","Управление шлюзом"],
+  unknown:["Роль не определена","Управление устройством"]
+};
+function equipmentRole(item) {
+  const capabilities=(item.capabilities ?? "").split(",").filter(code=>
+    Object.prototype.hasOwnProperty.call(lldpCapabilityLabels,code));
+  const routing=capabilities.includes("router");
+  const switching=capabilities.includes("bridge") || Boolean(item.bridgeEvidence);
+  const wireless=capabilities.includes("wlan");
+  const kind=routing && switching ? "combined" : routing ? "router" : wireless ? "accessPoint"
+    : switching ? "switch" : item.gateway ? "gateway" : "unknown";
+  const [label,action]=lanRoleLabels[kind];
+  const name=item.gateway && kind!=="gateway"?label+" · Шлюз Mac":label;
+  const evidence=[];
+  if (item.defaultRoutes?.size) {
+    const routes=[...item.defaultRoutes.values()].map(([host,iface])=>iface?host+" ("+iface+")":host);
+    evidence.push("Маршрут Mac по умолчанию через "+routes.join(", "));
+  }
+  if (capabilities.length) {
+    evidence.push(["LLDP · "+capabilities.map(code=>lldpCapabilityLabels[code]).join(", "),
+      item.capabilitiesSource,item.capabilitiesCheckedAt && observationTime(item.capabilitiesCheckedAt)].filter(Boolean).join(" · "));
+  }
+  if (item.bridgeEvidence) {
+    const bridge=item.bridgeEvidence;
+    evidence.push(["BRIDGE-MIB · изученный MAC за портом моста "+bridge.port,
+      bridge.source,bridge.checkedAt && observationTime(bridge.checkedAt)].filter(Boolean).join(" · "));
+  }
+  return {name,action,evidence:evidence.join("\n"),switching};
 }
 function managementHost(item) {
   if (!item || "a" in item || item.local || !(item.equipment || item.gateway)) return "";
@@ -1717,6 +1772,7 @@ byId("manage-equipment").addEventListener("click",()=>{
   managementSelection={host,name,busy:false};
   managementSSH.reset();
   for (const button of managementButtons) button.disabled=false;
+  byId("management-cisco-mac").hidden=!equipmentRole(item).switching;
   const service=item.connection;
   const servicePort=Number(service?.port);
   const serviceMatches=Number.isInteger(servicePort) && servicePort>=1 && servicePort<=65535 &&
@@ -1764,20 +1820,20 @@ async function manageDevice(action,data,progress) {
   return result;
 }
 
-async function openManagementSSH(cisco) {
+async function openManagementSSH(ciscoPanel) {
   if (!managementSelection) return;
   const {host,name}=managementSelection;
   const {user,port}=Object.fromEntries(new FormData(managementSSH));
-  const result=await manageDevice(cisco?"managementCisco":"managementSSH",{host,name,user,port},
-    cisco?"Открываю настройки Cisco…":"Открываю Терминал…");
+  const result=await manageDevice(ciscoPanel?"managementCisco":"managementSSH",{host,name,user,port},
+    ciscoPanel?"Открываю раздел Cisco…":"Открываю Терминал…");
   if (!result) return;
-  if (cisco) {
+  if (ciscoPanel) {
     if (!result.addedDevice || !showDevices(result)) {
       managementStatus("Подключение Cisco не найдено. Проверь адрес и SSH-логин.",true);
       return;
     }
     closeManagement();
-    ciscoView="interfaces";
+    ciscoView=ciscoPanel;
     selectLiveSource("cisco");
     if (ciscoPicker.value!==result.addedDevice) {
       ciscoPicker.value=result.addedDevice;
@@ -1790,10 +1846,13 @@ async function openManagementSSH(cisco) {
 }
 managementSSH.addEventListener("submit",event=>{
   event.preventDefault();
-  openManagementSSH(false);
+  openManagementSSH();
 });
 byId("management-cisco").addEventListener("click",()=>{
-  if (managementSSH.reportValidity()) openManagementSSH(true);
+  if (managementSSH.reportValidity()) openManagementSSH("interfaces");
+});
+byId("management-cisco-mac").addEventListener("click",()=>{
+  if (managementSSH.reportValidity()) openManagementSSH("mac");
 });
 
 managementWeb.addEventListener("submit",async event=>{
