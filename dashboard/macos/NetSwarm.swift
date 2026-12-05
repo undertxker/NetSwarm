@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Network
+import SystemConfiguration
 import UniformTypeIdentifiers
 import WebKit
 
@@ -684,6 +685,63 @@ func shellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
+final class KeeneticSetupWindow: NSWindowController, NSWindowDelegate, WKNavigationDelegate {
+    private let address: URL
+    private let browser: WKWebView
+    private let onClose: () -> Void
+
+    init(address: URL, interface: String, onClose: @escaping () -> Void) {
+        self.address = address
+        self.onClose = onClose
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        browser = WKWebView(frame: .zero, configuration: config)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 710),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        super.init(window: window)
+        window.title = "Настройка Keenetic · \(address.host ?? "") · Ethernet \(interface)"
+        window.contentView = browser
+        window.delegate = self
+        window.center()
+        browser.navigationDelegate = self
+        browser.load(URLRequest(url: address, timeoutInterval: 12))
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    func windowWillClose(_ notification: Notification) {
+        browser.stopLoading()
+        onClose()
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let url = action.request.url
+        let isRouter = url?.host == address.host && ["http", "https"].contains(url?.scheme ?? "") &&
+            url?.user == nil && url?.password == nil
+        decisionHandler(isRouter ? .allow : .cancel)
+        if !isRouter && action.targetFrame?.isMainFrame == true {
+            showError("Keenetic перенаправил на другой адрес. Для подключения укажи IPv4 устройства в NetSwarm.")
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { showError(error.localizedDescription) }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { showError(error.localizedDescription) }
+    }
+
+    private func showError(_ message: String) {
+        guard let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Страница Keenetic не открылась"
+        alert.informativeText = message
+        alert.beginSheetModal(for: window)
+    }
+}
+
 final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private let labQueue = DispatchQueue(label: "ru.netswarm.lab", qos: .userInitiated)
     private let probeQueue = DispatchQueue(label: "ru.netswarm.probes", qos: .userInitiated, attributes: .concurrent)
@@ -713,6 +771,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private var defenderReport: [String: Any]?
     private var defenderBusy = false
     private var protectionProfile = ProtectionProfile.load()
+    private var keeneticRequest: String?
+    private var keeneticWindow: KeeneticSetupWindow?
     private var window: NSWindow!
     private var web: WKWebView!
     private var dashboard: URL!
@@ -963,6 +1023,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 throw OperationError("Укажи адрес веб-панели с https:// или http://, без логина и пароля в адресе.")
             }
             try openBrowser(url, id: id)
+        case "keeneticSetup":
+            try openKeeneticSetup(field("host", in: data), id: id)
+        case "cancelKeeneticSetup":
+            keeneticRequest = nil
+            reply(id, ["ok": true])
         case "removeDevice", "ping", "ssh", "web":
             guard let value = data["device"] as? String, let key = UUID(uuidString: value),
                   let device = devices.first(where: { $0.id == key }) else {
@@ -1717,6 +1782,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                     return
                 }
                 networkEpoch += 1
+                keeneticWindow?.close()
                 neighborAddresses.removeAll()
                 stopLANSearch()
                 lanSearchOffset = 0
@@ -2006,6 +2072,80 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     private func openBrowser(_ url: URL, id: String) throws {
         guard NSWorkspace.shared.open(url) else { throw OperationError("Не удалось открыть адрес в браузере.") }
         reply(id, ["ok": true])
+    }
+
+    private func keeneticCable(_ address: IPv4Address, host: String) throws -> (interface: String, localIP: String) {
+        let ethernet = Set((SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? []).compactMap { adapter -> String? in
+            guard SCNetworkInterfaceGetInterfaceType(adapter) as String? == kSCNetworkInterfaceTypeEthernet as String else { return nil }
+            return SCNetworkInterfaceGetBSDName(adapter) as String?
+        })
+        let local = localAddresses()
+        guard !local.contains(where: { $0["host"] == host }) else {
+            throw OperationError("\(host) — адрес этого Mac. Укажи IPv4 самого Keenetic.")
+        }
+        let wired = local.filter { ethernet.contains($0["interface"] ?? "") && sameIPv4Subnet(address, $0) }
+        guard !wired.isEmpty else {
+            throw OperationError("У Ethernet Mac нет IPv4 в подсети \(host). Проверь подключение к LAN-порту Keenetic и адрес на кабельном адаптере.")
+        }
+        let route = try runCommand(URL(fileURLWithPath: "/sbin/route"), ["-n", "get", host], timeout: 3)
+        let fields = String(decoding: route.stdout, as: UTF8.self).split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        let interface = fields.first(where: { $0.hasPrefix("interface:") })?.split(whereSeparator: \.isWhitespace).last.map(String.init)
+        let viaGateway = fields.contains { $0.hasPrefix("flags:") && $0.contains("GATEWAY") }
+        guard route.status == 0, !viaGateway, let interface,
+              let localIP = wired.first(where: { $0["interface"] == interface })?["host"] else {
+            throw OperationError("Маршрут Mac к \(host) не идёт напрямую по Ethernet. Проверь, не совпадает ли подсеть Keenetic с другой подключённой сетью.")
+        }
+        return (interface, localIP)
+    }
+
+    private func openKeeneticSetup(_ input: String, id: String) throws {
+        guard let address = IPv4Address(input), !address.isMulticast else {
+            throw OperationError("Укажи IPv4 Keenetic, например 192.168.1.1.")
+        }
+        let host = address.rawValue.map(String.init).joined(separator: ".")
+        guard let url = URL(string: "http://" + host + "/") else {
+            throw OperationError("Не удалось составить адрес мастера Keenetic.")
+        }
+        keeneticRequest = id
+        let epoch = networkEpoch
+        probeQueue.async { [self] in
+            let checked = Result {
+                let cable = try keeneticCable(address, host: host)
+                let response = try runCommand(URL(fileURLWithPath: "/usr/bin/curl"), [
+                    "--disable", "--silent", "--head", "--noproxy", "*", "--interface", cable.interface,
+                    "--connect-timeout", "2", "--max-time", "4", "--output", "/dev/null", "--write-out", "%{http_code}",
+                    "--", url.absoluteString
+                ], timeout: 5)
+                guard response.status == 0, let code = Int(String(decoding: response.stdout, as: UTF8.self)), (100...599).contains(code) else {
+                    throw OperationError("\(host) не ответил по HTTP через Ethernet \(cable.interface) (Mac \(cable.localIP)). Проверь, что кабель подключён к LAN-порту Keenetic.")
+                }
+                return cable
+            }
+            DispatchQueue.main.async { [self] in
+                guard keeneticRequest == id else {
+                    reply(id, ["error": "Проверка Keenetic отменена."])
+                    return
+                }
+                keeneticRequest = nil
+                guard epoch == networkEpoch else {
+                    reply(id, ["error": "Сеть Mac изменилась. Запусти проверку Keenetic ещё раз."])
+                    return
+                }
+                do {
+                    let cable = try checked.get()
+                    keeneticWindow?.close()
+                    let panel = KeeneticSetupWindow(address: url, interface: cable.interface) { [weak self] in
+                        self?.keeneticWindow = nil
+                    }
+                    keeneticWindow = panel
+                    panel.showWindow(nil)
+                    reply(id, ["ok": true])
+                } catch {
+                    reply(id, ["error": error.localizedDescription])
+                }
+            }
+        }
     }
 
     private func openTerminal(_ executable: URL, arguments: [String], limaHome: URL? = nil, id: String) throws {

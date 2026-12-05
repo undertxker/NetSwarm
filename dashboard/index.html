@@ -199,7 +199,7 @@ h3 {font-size:15px}
 .management-panel label {display:grid;gap:4px;color:var(--mute);font-size:13px;min-width:0}
 .management-panel input {width:100%;min-width:0;padding:7px 8px;font:inherit;color:var(--text);background:var(--field);border:1px solid var(--edge);border-radius:5px}
 .management-panel .primary {border-color:var(--accent);background:var(--accent);color:var(--ink);font-weight:650}
-#management-status:not(:empty) {margin-top:12px}
+#management-status:not(:empty),#keenetic-status:not(:empty) {margin-top:12px}
 .agent-toolbar {display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px}
 .agent-switch {width:fit-content;margin:16px 0}
 .duel-picker {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
@@ -337,6 +337,7 @@ h3 {font-size:15px}
       <label class="lan-filter" id="lan-search-option" hidden><input type="checkbox" id="auto-discover-lan" checked>Автопоиск устройств</label>
       <label class="lan-filter" id="stale-filter" hidden><input type="checkbox" id="hide-stale">Скрыть устаревшие записи</label>
       <label class="lan-filter" id="equipment-filter" hidden><input type="checkbox" id="equipment-only">Топология оборудования</label>
+      <button type="button" class="button" id="open-keenetic" aria-haspopup="dialog" hidden>Настроить Keenetic</button>
       <button type="button" class="button" id="defender-from-map" hidden>Проверить Mac</button>
       <button type="button" class="button" id="refresh-live">Обновить</button>
     </div>
@@ -514,6 +515,20 @@ h3 {font-size:15px}
       </div>
     </form>
     <p class="meta" id="management-status" role="status"></p>
+  </dialog>
+  <dialog class="surface management-panel" id="keenetic-panel" aria-labelledby="keenetic-title" hidden>
+    <div class="management-heading">
+      <div>
+        <h2 id="keenetic-title">Настройка Keenetic по кабелю</h2>
+        <p class="meta">Подключи Mac к LAN-порту Keenetic. Wi-Fi можно оставить включённым.</p>
+      </div>
+      <button type="button" class="button" id="keenetic-close">Закрыть</button>
+    </div>
+    <form id="keenetic-form" autocomplete="off">
+      <label>IPv4 роутера<input name="host" value="192.168.1.1" inputmode="decimal" maxlength="15" required spellcheck="false"></label>
+      <div class="actions"><button type="submit" class="button primary" id="keenetic-submit">Проверить и открыть мастер</button></div>
+    </form>
+    <p class="meta" id="keenetic-status" role="status"></p>
   </dialog>
 </main>
 <main id="editor-page" class="editor" hidden>
@@ -1306,6 +1321,7 @@ function renderLive() {
     ? "Контейнеры и пары портов, которые видит Linux. Выбери узел или кабель для подробностей."
     : "Устройства локальной сети, IP-маршрут через шлюз и сведения о физических кабелях.";
   byId("device-page").hidden = isLima;
+  byId("open-keenetic").hidden = !mac || isLima;
   byId("defender-from-map").hidden = !mac || isLima;
   if (!isLima) renderLANProbes();
   byId("live-diagnostics").hidden = !isLima;
@@ -1882,6 +1898,60 @@ managementWeb.addEventListener("submit",async event=>{
   event.preventDefault();
   const result=await manageDevice("managementWeb",{url:managementWeb.elements.url.value.trim()},"Открываю браузер…");
   if (result) managementStatus("Адрес веб-панели передан браузеру.");
+});
+
+const keeneticPanel=byId("keenetic-panel");
+const keeneticForm=byId("keenetic-form");
+const keeneticSubmit=byId("keenetic-submit");
+const keeneticStatus=byId("keenetic-status");
+let keeneticCheck=null;
+
+byId("open-keenetic").addEventListener("click",()=>{
+  if (!mac || liveSource!=="lan" || keeneticPanel.open) return;
+  keeneticStatus.textContent="";
+  keeneticStatus.classList.remove("failed");
+  keeneticPanel.hidden=false;
+  if (typeof keeneticPanel.showModal==="function") keeneticPanel.showModal();
+  else keeneticPanel.setAttribute("open","");
+  keeneticForm.elements.host.focus();
+});
+
+function closeKeeneticSetup(restoreFocus) {
+  if (keeneticCheck) {
+    keeneticCheck=null;
+    nativeRequest("cancelKeeneticSetup");
+  }
+  if (keeneticPanel.open && typeof keeneticPanel.close==="function") keeneticPanel.close();
+  else keeneticPanel.removeAttribute("open");
+  keeneticPanel.hidden=true;
+  keeneticSubmit.disabled=false;
+  keeneticForm.elements.host.readOnly=false;
+  if (restoreFocus) byId("open-keenetic").focus();
+}
+byId("keenetic-close").addEventListener("click",()=>closeKeeneticSetup(true));
+keeneticPanel.addEventListener("close",()=>{
+  if (!keeneticPanel.open && !keeneticPanel.hidden) closeKeeneticSetup(true);
+});
+keeneticForm.addEventListener("submit",async event=>{
+  event.preventDefault();
+  if (!keeneticPanel.open || keeneticCheck) return;
+  const host=keeneticForm.elements.host.value.trim();
+  keeneticStatus.textContent="Проверяю Ethernet и веб-панель…";
+  keeneticStatus.classList.remove("failed");
+  keeneticSubmit.disabled=true;
+  keeneticForm.elements.host.readOnly=true;
+  const check=nativeRequest("keeneticSetup",{host});
+  keeneticCheck=check;
+  const result=await check;
+  if (keeneticCheck!==check) return;
+  keeneticCheck=null;
+  keeneticSubmit.disabled=false;
+  keeneticForm.elements.host.readOnly=false;
+  if (result.ok===true) closeKeeneticSetup(false);
+  else {
+    keeneticStatus.classList.add("failed");
+    keeneticStatus.textContent=result.error || "Не удалось открыть мастер Keenetic.";
+  }
 });
 
 async function labAction(action,data,message) {
