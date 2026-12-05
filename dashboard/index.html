@@ -199,7 +199,7 @@ h3 {font-size:15px}
 .management-panel label {display:grid;gap:4px;color:var(--mute);font-size:13px;min-width:0}
 .management-panel input {width:100%;min-width:0;padding:7px 8px;font:inherit;color:var(--text);background:var(--field);border:1px solid var(--edge);border-radius:5px}
 .management-panel .primary {border-color:var(--accent);background:var(--accent);color:var(--ink);font-weight:650}
-#management-status:not(:empty),#keenetic-status:not(:empty) {margin-top:12px}
+#management-status:not(:empty),#router-setup-status:not(:empty) {margin-top:12px}
 .agent-toolbar {display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px}
 .agent-switch {width:fit-content;margin:16px 0}
 .duel-picker {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
@@ -337,7 +337,7 @@ h3 {font-size:15px}
       <label class="lan-filter" id="lan-search-option" hidden><input type="checkbox" id="auto-discover-lan" checked>Автопоиск устройств</label>
       <label class="lan-filter" id="stale-filter" hidden><input type="checkbox" id="hide-stale">Скрыть устаревшие записи</label>
       <label class="lan-filter" id="equipment-filter" hidden><input type="checkbox" id="equipment-only">Топология оборудования</label>
-      <button type="button" class="button" id="open-keenetic" aria-haspopup="dialog" hidden>Настроить Keenetic</button>
+      <button type="button" class="button" id="open-router-setup" aria-haspopup="dialog" hidden>Настроить маршрутизатор</button>
       <button type="button" class="button" id="defender-from-map" hidden>Проверить Mac</button>
       <button type="button" class="button" id="refresh-live">Обновить</button>
     </div>
@@ -368,6 +368,7 @@ h3 {font-size:15px}
       <button type="button" class="button action" id="toggle-live" aria-describedby="lab-action-status" hidden></button>
       <button type="button" class="button action" id="open-node" hidden>Открыть терминал узла</button>
       <button type="button" class="button action" id="ping-peer" hidden>Проверить связь</button>
+      <button type="button" class="button action" id="configure-router" aria-haspopup="dialog" hidden>Настроить маршрутизатор</button>
       <button type="button" class="button action" id="manage-equipment" aria-haspopup="dialog" hidden>Управление устройством</button>
       <button type="button" class="button action" id="configure-peer" hidden>Настроить подключение</button>
       <button type="button" class="button action" id="configure-equipment" hidden>Добавить в опрос SNMP</button>
@@ -516,19 +517,19 @@ h3 {font-size:15px}
     </form>
     <p class="meta" id="management-status" role="status"></p>
   </dialog>
-  <dialog class="surface management-panel" id="keenetic-panel" aria-labelledby="keenetic-title" hidden>
+  <dialog class="surface management-panel" id="router-setup-panel" aria-labelledby="router-setup-title" hidden>
     <div class="management-heading">
       <div>
-        <h2 id="keenetic-title">Настройка Keenetic по кабелю</h2>
-        <p class="meta">Подключи Mac к LAN-порту Keenetic. Wi-Fi можно оставить включённым.</p>
+        <h2 id="router-setup-title">Настройка маршрутизатора</h2>
+        <p class="meta">Подключи Mac к LAN-порту. NetSwarm определит устройство по ответу веб-панели.</p>
       </div>
-      <button type="button" class="button" id="keenetic-close">Закрыть</button>
+      <button type="button" class="button" id="router-setup-close">Закрыть</button>
     </div>
-    <form id="keenetic-form" autocomplete="off">
-      <label>IPv4 роутера<input name="host" value="192.168.1.1" inputmode="decimal" maxlength="15" required spellcheck="false"></label>
-      <div class="actions"><button type="submit" class="button primary" id="keenetic-submit">Проверить и открыть мастер</button></div>
+    <form id="router-setup-form" autocomplete="off">
+      <label>IPv4 маршрутизатора<input name="host" value="192.168.1.1" inputmode="decimal" maxlength="15" required spellcheck="false"></label>
+      <div class="actions"><button type="submit" class="button primary" id="router-setup-submit">Определить и открыть настройки</button></div>
     </form>
-    <p class="meta" id="keenetic-status" role="status"></p>
+    <p class="meta" id="router-setup-status" role="status"></p>
   </dialog>
 </main>
 <main id="editor-page" class="editor" hidden>
@@ -1321,7 +1322,7 @@ function renderLive() {
     ? "Контейнеры и пары портов, которые видит Linux. Выбери узел или кабель для подробностей."
     : "Устройства локальной сети, IP-маршрут через шлюз и сведения о физических кабелях.";
   byId("device-page").hidden = isLima;
-  byId("open-keenetic").hidden = !mac || isLima;
+  byId("open-router-setup").hidden = !mac || isLima;
   byId("defender-from-map").hidden = !mac || isLima;
   if (!isLima) renderLANProbes();
   byId("live-diagnostics").hidden = !isLima;
@@ -1511,9 +1512,11 @@ function renderLive() {
   ping.hidden=!mac || isLima || cable || !selectedItem?.pingHost;
   ping.disabled=!!selectedItem?.probe?.busy;
   ping.textContent=ping.disabled ? "Проверяю…" : "Проверить связь";
+  const routerHost=routerSetupHost(selectedItem,role);
   const manage=byId("manage-equipment");
   manage.hidden=!mac || isLima || !managementHost(selectedItem);
-  manage.textContent=role?.action ?? "Управление устройством";
+  manage.textContent=routerHost ? "SSH и веб-доступ" : role?.action ?? "Управление устройством";
+  byId("configure-router").hidden=!mac || isLima || !routerHost;
   byId("configure-peer").hidden=isLima || cable || !selectedItem?.host || selectedItem.local || !manage.hidden;
   byId("configure-equipment").hidden=isLima || cable || !selectedItem?.managementHost ||
     hardware.sources.some(source=>source.host===selectedItem.managementHost);
@@ -1601,11 +1604,18 @@ function equipmentRole(item) {
     evidence.push(["BRIDGE-MIB · изученный MAC за портом моста "+bridge.port,
       bridge.source,bridge.checkedAt && observationTime(bridge.checkedAt)].filter(Boolean).join(" · "));
   }
-  return {name,action,evidence:evidence.join("\n"),switching};
+  return {name,action,evidence:evidence.join("\n"),routing,switching};
 }
 function managementHost(item) {
   if (!item || "a" in item || item.local || !(item.equipment || item.gateway)) return "";
   return item.managementHost || item.gatewayHost || item.host || "";
+}
+function routerSetupHost(item,role) {
+  if (!item || "a" in item || item.local) return "";
+  const keenetic=/\bkeenetic\b/i.test([item.vendor,item.name,item.model].join(" "));
+  if (!item.gateway && !role?.routing && !keenetic) return "";
+  return [item.managementHost,item.gatewayHost,item.host,item.pingHost]
+    .find(host=>/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host ?? "")) ?? "";
 }
 function formatMACPrefix(prefix,registry) {
   const address=prefix?.match(/.{1,2}/g)?.join(":");
@@ -1900,59 +1910,73 @@ managementWeb.addEventListener("submit",async event=>{
   if (result) managementStatus("Адрес веб-панели передан браузеру.");
 });
 
-const keeneticPanel=byId("keenetic-panel");
-const keeneticForm=byId("keenetic-form");
-const keeneticSubmit=byId("keenetic-submit");
-const keeneticStatus=byId("keenetic-status");
-let keeneticCheck=null;
+const routerSetupPanel=byId("router-setup-panel");
+const routerSetupForm=byId("router-setup-form");
+const routerSetupSubmit=byId("router-setup-submit");
+const routerSetupStatus=byId("router-setup-status");
+let routerSetupCheck=null;
+let routerSetupTrigger=null;
 
-byId("open-keenetic").addEventListener("click",()=>{
-  if (!mac || liveSource!=="lan" || keeneticPanel.open) return;
-  keeneticStatus.textContent="";
-  keeneticStatus.classList.remove("failed");
-  keeneticPanel.hidden=false;
-  if (typeof keeneticPanel.showModal==="function") keeneticPanel.showModal();
-  else keeneticPanel.setAttribute("open","");
-  keeneticForm.elements.host.focus();
-});
-
-function closeKeeneticSetup(restoreFocus) {
-  if (keeneticCheck) {
-    keeneticCheck=null;
-    nativeRequest("cancelKeeneticSetup");
-  }
-  if (keeneticPanel.open && typeof keeneticPanel.close==="function") keeneticPanel.close();
-  else keeneticPanel.removeAttribute("open");
-  keeneticPanel.hidden=true;
-  keeneticSubmit.disabled=false;
-  keeneticForm.elements.host.readOnly=false;
-  if (restoreFocus) byId("open-keenetic").focus();
+function showRouterSetup(trigger,host="") {
+  if (!mac || liveSource!=="lan" || routerSetupPanel.open) return;
+  routerSetupTrigger=trigger;
+  routerSetupStatus.textContent="";
+  routerSetupStatus.classList.remove("failed");
+  if (host) routerSetupForm.elements.host.value=host;
+  routerSetupPanel.hidden=false;
+  if (typeof routerSetupPanel.showModal==="function") routerSetupPanel.showModal();
+  else routerSetupPanel.setAttribute("open","");
+  if (host) checkRouterSetup();
+  else routerSetupForm.elements.host.focus();
 }
-byId("keenetic-close").addEventListener("click",()=>closeKeeneticSetup(true));
-keeneticPanel.addEventListener("close",()=>{
-  if (!keeneticPanel.open && !keeneticPanel.hidden) closeKeeneticSetup(true);
+byId("open-router-setup").addEventListener("click",event=>showRouterSetup(event.currentTarget));
+byId("configure-router").addEventListener("click",event=>{
+  const item=currentLiveItem();
+  if (item) showRouterSetup(event.currentTarget,routerSetupHost(item,equipmentRole(item)));
 });
-keeneticForm.addEventListener("submit",async event=>{
-  event.preventDefault();
-  if (!keeneticPanel.open || keeneticCheck) return;
-  const host=keeneticForm.elements.host.value.trim();
-  keeneticStatus.textContent="Проверяю Ethernet и веб-панель…";
-  keeneticStatus.classList.remove("failed");
-  keeneticSubmit.disabled=true;
-  keeneticForm.elements.host.readOnly=true;
-  const check=nativeRequest("keeneticSetup",{host});
-  keeneticCheck=check;
-  const result=await check;
-  if (keeneticCheck!==check) return;
-  keeneticCheck=null;
-  keeneticSubmit.disabled=false;
-  keeneticForm.elements.host.readOnly=false;
-  if (result.ok===true) closeKeeneticSetup(false);
-  else {
-    keeneticStatus.classList.add("failed");
-    keeneticStatus.textContent=result.error || "Не удалось открыть мастер Keenetic.";
+
+function closeRouterSetup(restoreFocus) {
+  if (routerSetupCheck) {
+    routerSetupCheck=null;
+    nativeRequest("cancelRouterSetup");
   }
+  if (routerSetupPanel.open && typeof routerSetupPanel.close==="function") routerSetupPanel.close();
+  else routerSetupPanel.removeAttribute("open");
+  routerSetupPanel.hidden=true;
+  routerSetupSubmit.disabled=false;
+  routerSetupForm.elements.host.readOnly=false;
+  if (restoreFocus) routerSetupTrigger?.focus();
+  routerSetupTrigger=null;
+}
+byId("router-setup-close").addEventListener("click",()=>closeRouterSetup(true));
+routerSetupPanel.addEventListener("close",()=>{
+  if (!routerSetupPanel.open && !routerSetupPanel.hidden) closeRouterSetup(true);
 });
+routerSetupForm.addEventListener("submit",event=>{
+  event.preventDefault();
+  checkRouterSetup();
+});
+
+async function checkRouterSetup() {
+  if (!routerSetupPanel.open || routerSetupCheck) return;
+  const host=routerSetupForm.elements.host.value.trim();
+  routerSetupStatus.textContent="Проверяю Ethernet и определяю устройство…";
+  routerSetupStatus.classList.remove("failed");
+  routerSetupSubmit.disabled=true;
+  routerSetupForm.elements.host.readOnly=true;
+  const check=nativeRequest("routerSetup",{host});
+  routerSetupCheck=check;
+  const result=await check;
+  if (routerSetupCheck!==check) return;
+  routerSetupCheck=null;
+  routerSetupSubmit.disabled=false;
+  routerSetupForm.elements.host.readOnly=false;
+  if (result.ok===true) closeRouterSetup(false);
+  else {
+    routerSetupStatus.classList.add("failed");
+    routerSetupStatus.textContent=result.error || "Не удалось открыть настройки маршрутизатора.";
+  }
+}
 
 async function labAction(action,data,message) {
   if (labBusy) return;

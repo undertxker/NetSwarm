@@ -66,12 +66,12 @@ def validate_endpoint(host, username, port):
         raise CiscoError("Укажи адрес, SSH-логин и порт устройства Cisco.")
 
 
-def login_error(text):
+def login_error(text, device="Cisco"):
     lower = text.lower()
     if "remote host identification has changed" in lower:
-        return "SSH-ключ устройства Cisco изменился. Сверь его отпечаток с данными стенда."
+        return f"SSH-ключ устройства {device} изменился. Сверь его отпечаток с данными стенда."
     if "host key verification failed" in lower or "no host key is known" in lower:
-        return "SSH-ключ устройства Cisco неизвестен. Сверь отпечаток и добавь ключ через «Открыть SSH» в сохранённых подключениях."
+        return f"SSH-ключ устройства {device} неизвестен. Сверь отпечаток и добавь ключ через «Открыть SSH»."
     if "permission denied" in lower or "too many authentication failures" in lower:
         return "SSH не принял учётную запись. Проверь логин и настройку ключа или ssh-agent на Mac."
     if "no matching" in lower:
@@ -79,17 +79,19 @@ def login_error(text):
     if any(reason in lower for reason in ("connection refused", "connection timed out", "no route to host", "could not resolve")):
         last_line = text.strip().splitlines()[-1]
         return f"Не удалось подключиться к SSH. {last_line[:320]}"
-    return "SSH-сессия завершилась до ответа Cisco. Проверь устройство и права учётной записи."
+    return f"SSH-сессия завершилась до ответа {device}. Проверь устройство и права учётной записи."
 
 
 @contextmanager
-def ssh_session(host, username, port, config=None):
+def ssh_session(host, username, port, config=None, *, session_type=None, bind_address=None):
     options = ["BatchMode=yes", "StrictHostKeyChecking=yes", "ConnectTimeout=6", "ConnectionAttempts=1",
                "ForwardAgent=no", "ClearAllForwardings=yes", "PermitLocalCommand=no", "EscapeChar=none",
                "ControlMaster=no", "ControlPath=none", "RemoteCommand=none"]
     arguments = [SSH, "-tt"]
     if config is not None:
         arguments.extend(["-F", str(config)])
+    if bind_address is not None:
+        arguments.extend(["-b", str(ipaddress.ip_address(bind_address))])
     for option in options:
         arguments.extend(["-o", option])
     arguments.extend(["-p", str(port), "-l", username, "--", host])
@@ -98,7 +100,7 @@ def ssh_session(host, username, port, config=None):
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
-            yield CiscoSession(process, selector)
+            yield (session_type or CiscoSession)(process, selector)
     finally:
         if process.poll() is None:
             process.terminate()
@@ -113,11 +115,15 @@ def ssh_session(host, username, port, config=None):
 
 
 class CiscoSession:
+    device = "Cisco"
+    initial_prompt = PROMPT
+    prompt_help = "приглашение IOS"
+
     def __init__(self, process, selector):
         self.process = process
         self.selector = selector
         self.deadline = time.monotonic() + 30
-        self.exec_prompt = self.read_prompt(PROMPT, 9).group(1)
+        self.exec_prompt = self.read_prompt(self.initial_prompt, 9).group(1)
         self.prompt = self.exec_prompt
 
     def read_prompt(self, matcher, timeout):
@@ -127,18 +133,18 @@ class CiscoSession:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not self.selector.select(remaining):
                 if self.process.poll() is not None:
-                    raise CiscoError(login_error(terminal_text(received)))
-                raise CiscoError("Cisco не завершил ответ вовремя. Проверь доступность SSH и приглашение IOS.")
+                    raise CiscoError(login_error(terminal_text(received), self.device))
+                raise CiscoError(f"{self.device} не завершил ответ вовремя. Проверь доступность SSH и {self.prompt_help}.")
             chunk = os.read(self.process.stdout.fileno(), 32768)
             if not chunk:
-                raise CiscoError(login_error(terminal_text(received)))
+                raise CiscoError(login_error(terminal_text(received), self.device))
             received.extend(chunk)
             if len(received) > MAX_OUTPUT:
-                raise CiscoError("Вывод Cisco превышает 1 МиБ. Таблица могла быть неполной.")
+                raise CiscoError(f"Вывод {self.device} превышает 1 МиБ. Ответ мог быть неполным.")
             # Only decode the tail while waiting. The earlier bytes can contain thousands of records.
             tail = terminal_text(received[-2048:])
             if re.search(r"(?:^|\n)[ \t]*--More--[ \t]*$", tail):
-                raise CiscoError("Cisco остановил вывод на странице. Проверь разрешение на terminal length 0.")
+                raise CiscoError(f"{self.device} остановил вывод на странице. Проверь настройки постраничного вывода.")
             if matcher.search(tail):
                 text = terminal_text(received)
                 match = matcher.search(text)

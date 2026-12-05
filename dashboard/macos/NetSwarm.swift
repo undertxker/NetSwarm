@@ -685,13 +685,51 @@ func shellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
+struct KeeneticIdentity {
+    let model: String?
+    let evidence: String
+
+    static func read(_ response: String) -> KeeneticIdentity? {
+        let normalized = response.replacingOccurrences(of: "\r\n", with: "\n")
+        let boundary = normalized.range(of: "\n\n")
+        let headers = boundary.map { String(normalized[..<$0.lowerBound]) } ?? normalized
+        let page = boundary.map { String(normalized[$0.upperBound...]) } ?? ""
+        let title = page.range(of: #"(?is)<title(?:\s[^>]*)?>\s*[^<>]{1,160}</title\s*>"#, options: .regularExpression)
+            .map { String(page[$0]) } ?? ""
+        let brandedTitle = title.range(of: #"(?i)\bKeenetic(?:OS)?\b"#, options: .regularExpression) != nil
+        let brandedHeader = headers.range(of: #"(?im)^(?:server|www-authenticate):[^\n]*\bKeenetic(?:OS)?\b"#,
+                                          options: .regularExpression) != nil
+        let redirectsToKeenetic = headers.split(separator: "\n").contains { line in
+            guard line.lowercased().hasPrefix("location:") else { return false }
+            let destination = line.dropFirst("location:".count).trimmingCharacters(in: .whitespaces)
+            return URL(string: destination)?.host?.lowercased() == "my.keenetic.net"
+        }
+        guard brandedTitle || brandedHeader || redirectsToKeenetic else { return nil }
+        let model = title.range(of: #"(?i)\bKN-[0-9]{4}\b"#, options: .regularExpression).map { title[$0].uppercased() }
+        let evidence = brandedTitle ? "Заголовок веб-панели" : brandedHeader ? "Заголовок HTTP" : "Адрес мастера Keenetic"
+        return KeeneticIdentity(model: model, evidence: evidence)
+    }
+}
+
 final class KeeneticSetupWindow: NSWindowController, NSWindowDelegate, WKNavigationDelegate {
     private let address: URL
     private let browser: WKWebView
+    private let interface: String
+    private let localIP: String
     private let onClose: () -> Void
+    private let assistantQueue = DispatchQueue(label: "ru.netswarm.keenetic", qos: .userInitiated)
+    private let taskField = NSTextField(string: "")
+    private let loginField = NSTextField(string: "admin")
+    private let portField = NSTextField(string: "22")
+    private let execute = NSButton(title: "Выполнить", target: nil, action: nil)
+    private let assistantStatus = NSTextField(wrappingLabelWithString: "")
+    private var closed = false
+    private var followedLocalAlias = false
 
-    init(address: URL, interface: String, onClose: @escaping () -> Void) {
+    init(address: URL, identity: KeeneticIdentity, interface: String, localIP: String, onClose: @escaping () -> Void) {
         self.address = address
+        self.interface = interface
+        self.localIP = localIP
         self.onClose = onClose
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -699,8 +737,18 @@ final class KeeneticSetupWindow: NSWindowController, NSWindowDelegate, WKNavigat
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 710),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "Настройка Keenetic · \(address.host ?? "") · Ethernet \(interface)"
-        window.contentView = browser
+        updateTitle(model: identity.model)
+        let tabs = NSTabView(frame: .zero)
+        let configuration = NSTabViewItem(identifier: "configuration")
+        configuration.label = "Настройки Keenetic"
+        configuration.view = browser
+        tabs.addTabViewItem(configuration)
+        let assistant = NSTabViewItem(identifier: "assistant")
+        assistant.label = "ИИ-помощник"
+        assistant.view = assistantView(evidence: identity.evidence)
+        tabs.addTabViewItem(assistant)
+        window.contentView = tabs
+        window.minSize = NSSize(width: 545, height: 495)
         window.delegate = self
         window.center()
         browser.navigationDelegate = self
@@ -710,13 +758,188 @@ final class KeeneticSetupWindow: NSWindowController, NSWindowDelegate, WKNavigat
     required init?(coder: NSCoder) { return nil }
 
     func windowWillClose(_ notification: Notification) {
+        closed = true
         browser.stopLoading()
         onClose()
+    }
+
+    private func updateTitle(model: String?) {
+        window?.title = ["Настройка Keenetic", model, address.host, "Ethernet \(interface)"].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func assistantView(evidence: String) -> NSView {
+        let content = NSView()
+        let hint = NSTextField(wrappingLabelWithString:
+            "Keenetic определён по веб-панели (\(evidence.lowercased())). Помощник читает модель, версию и описание, а также меняет описание после подтверждения.")
+        let access = NSTextField(wrappingLabelWithString:
+            "Для помощника включи SSH в KeeneticOS и настрой вход с ключом Mac. Первый вход и сверка отпечатка доступны через «SSH и веб-доступ» на карте.")
+        hint.textColor = .secondaryLabelColor
+        access.textColor = .secondaryLabelColor
+        let credentials = NSStackView(views: [NSTextField(labelWithString: "SSH-логин"), loginField,
+                                               NSTextField(labelWithString: "Порт"), portField])
+        loginField.widthAnchor.constraint(equalToConstant: 145).isActive = true
+        portField.widthAnchor.constraint(equalToConstant: 65).isActive = true
+        taskField.placeholderString = "Покажи модель роутера или задай описание Lab-Router"
+        taskField.setAccessibilityLabel("Задача помощнику")
+        execute.target = self
+        execute.action = #selector(launchAssistant)
+        execute.bezelStyle = .rounded
+        assistantStatus.isSelectable = true
+        let stack = NSStackView(views: [hint, access, credentials, taskField, execute, assistantStatus])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18),
+            hint.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            access.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            taskField.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            assistantStatus.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+        return content
+    }
+
+    @objc private func launchAssistant() {
+        guard execute.isEnabled, !closed, let host = address.host else { return }
+        let request = taskField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let login = loginField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let port = Int(portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        let device = Device(id: UUID(), name: "Keenetic", host: host, user: login, port: port, web: nil)
+        guard !request.isEmpty, request.count <= 800 else {
+            assistantStatus.stringValue = "Укажи задачу длиной до 800 символов."
+            return
+        }
+        guard device.isValid, !device.user.isEmpty else {
+            assistantStatus.stringValue = "Проверь SSH-логин и порт от 1 до 65535."
+            return
+        }
+        execute.isEnabled = false
+        assistantStatus.stringValue = "Локальная модель разбирает задачу…"
+        runAssistant(arguments: ["plan"], request: request) { [weak self] plan in
+            guard let self else { return }
+            do {
+                let instruction = try plan.get()
+                guard let action = instruction["action"] as? String, ["info", "set_description"].contains(action) else {
+                    assistantFinished("Доступные задачи — прочитать модель и версию или изменить описание Keenetic.")
+                    return
+                }
+                let connection = ["--host", host, "--bind", localIP, "--user", login, "--port", String(port)]
+                assistantStatus.stringValue = "Читаю параметры Keenetic по SSH…"
+                runAssistant(arguments: ["info"] + connection) { [weak self] readback in
+                    guard let self else { return }
+                    do {
+                        let info = try readback.get()
+                        if action == "set_description", let newValue = instruction["description"] as? String {
+                            confirmDescription(newValue, info: info, connection: connection)
+                        } else {
+                            showAssistantInfo(info)
+                        }
+                    } catch { assistantFinished(error.localizedDescription) }
+                }
+            } catch { assistantFinished(error.localizedDescription) }
+        }
+    }
+
+    private func confirmDescription(_ newValue: String, info: [String: Any], connection: [String]) {
+        guard let window, let old = info["description"] as? String else {
+            assistantFinished("Keenetic не вернул текущее описание.")
+            return
+        }
+        if old == newValue {
+            showAssistantInfo(info)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Изменить описание Keenetic?"
+        alert.informativeText = "\(address.host ?? "")\n\(old) → \(newValue)"
+        alert.addButton(withTitle: "Применить и сохранить")
+        alert.addButton(withTitle: "Отмена")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, !closed else { return }
+            guard response == .alertFirstButtonReturn else {
+                assistantFinished("Изменение отменено.")
+                return
+            }
+            assistantStatus.stringValue = "Меняю описание и проверяю ответ Keenetic…"
+            runAssistant(arguments: ["set_description"] + connection + ["--expected", old, "--description", newValue]) { [weak self] result in
+                guard let self else { return }
+                do { showAssistantInfo(try result.get()) }
+                catch { assistantFinished(error.localizedDescription) }
+            }
+        }
+    }
+
+    private func showAssistantInfo(_ info: [String: Any]) {
+        let model = info["model"] as? String
+        updateTitle(model: model)
+        let device = [info["device"] as? String, model].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        var lines = [device, "KeeneticOS \(info["firmware"] as? String ?? "—")", "Описание · \(info["description"] as? String ?? "—")"]
+        if info["changed"] as? Bool == true { lines.append("Описание изменено. Keenetic принял команду сохранения.") }
+        assistantFinished(lines.joined(separator: "\n"))
+    }
+
+    private func assistantFinished(_ message: String) {
+        assistantStatus.stringValue = message
+        execute.isEnabled = true
+    }
+
+    private func runAssistant(arguments: [String], request: String? = nil,
+                              completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        assistantQueue.async { [weak self] in
+            guard let self, DispatchQueue.main.sync(execute: { !self.closed }) else { return }
+            let result = Result { () throws -> [String: Any] in
+                guard let script = Bundle.main.url(forResource: "keenetic_agent", withExtension: "py") else {
+                    throw OperationError("Модуль помощника Keenetic отсутствует в сборке.")
+                }
+                var command = ["-B", script.path] + arguments
+                var input: FileHandle?
+                defer { try? input?.close() }
+                if let request {
+                    if let runtime = AgentRuntime.installed() {
+                        command += ["--runtime", runtime.executable.path, "--weights", runtime.weights.path]
+                    }
+                    let pipe = Pipe()
+                    input = pipe.fileHandleForReading
+                    try pipe.fileHandleForWriting.write(contentsOf: Data(request.utf8))
+                    try pipe.fileHandleForWriting.close()
+                }
+                let output = try runCommand(URL(fileURLWithPath: "/usr/bin/python3"), command,
+                                            input: input, timeout: request == nil ? 34 : 85)
+                guard output.status == 0 else {
+                    let error = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw OperationError(error.isEmpty ? "Помощник не получил результат." : String(error.prefix(650)))
+                }
+                guard let reply = try? JSONSerialization.jsonObject(with: output.stdout) as? [String: Any] else {
+                    throw OperationError("Помощник вернул нечитаемый результат.")
+                }
+                return reply
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !closed else { return }
+                completion(result)
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let url = action.request.url
+        if !followedLocalAlias, action.targetFrame?.isMainFrame == true, action.request.httpMethod == "GET",
+           let url, url.host?.lowercased() == "my.keenetic.net", ["http", "https"].contains(url.scheme ?? ""),
+           url.user == nil, url.password == nil, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.host = address.host
+            if let localURL = components.url {
+                followedLocalAlias = true
+                decisionHandler(.cancel)
+                browser.load(URLRequest(url: localURL, timeoutInterval: 12))
+                return
+            }
+        }
         let isRouter = url?.host == address.host && ["http", "https"].contains(url?.scheme ?? "") &&
             url?.user == nil && url?.password == nil
         decisionHandler(isRouter ? .allow : .cancel)
@@ -1023,9 +1246,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                 throw OperationError("Укажи адрес веб-панели с https:// или http://, без логина и пароля в адресе.")
             }
             try openBrowser(url, id: id)
-        case "keeneticSetup":
+        case "routerSetup":
             try openKeeneticSetup(field("host", in: data), id: id)
-        case "cancelKeeneticSetup":
+        case "cancelRouterSetup":
             keeneticRequest = nil
             reply(id, ["ok": true])
         case "removeDevice", "ping", "ssh", "web":
@@ -2079,13 +2302,31 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             guard SCNetworkInterfaceGetInterfaceType(adapter) as String? == kSCNetworkInterfaceTypeEthernet as String else { return nil }
             return SCNetworkInterfaceGetBSDName(adapter) as String?
         })
+        guard !ethernet.isEmpty else { throw OperationError("Mac не обнаружил Ethernet-адаптер. Проверь подключение адаптера к Mac.") }
+        let links = ethernet.reduce(into: [String: Bool]()) { states, interface in
+            let key = "State:/Network/Interface/\(interface)/Link" as CFString
+            let link = SCDynamicStoreCopyValue(nil, key) as? [String: Any]
+            states[interface] = link?[kSCPropNetLinkActive as String] as? Bool
+        }
         let local = localAddresses()
         guard !local.contains(where: { $0["host"] == host }) else {
             throw OperationError("\(host) — адрес этого Mac. Укажи IPv4 самого Keenetic.")
         }
-        let wired = local.filter { ethernet.contains($0["interface"] ?? "") && sameIPv4Subnet(address, $0) }
+        let ethernetIPv4 = local.filter { row in
+            guard let interface = row["interface"] else { return false }
+            return ethernet.contains(interface) && links[interface] != false && row["mask"] != nil
+        }
+        if ethernetIPv4.isEmpty {
+            if !links.isEmpty && links.values.allSatisfy({ !$0 }) {
+                let adapters = links.keys.sorted().joined(separator: ", ")
+                throw OperationError("Mac видит Ethernet-адаптеры (\(adapters)). macOS не сообщает об активном линке. Проверь кабель и индикатор LAN на Keenetic.")
+            }
+            throw OperationError("На Ethernet пока нет IPv4-адреса. Проверь, получил ли Mac адрес от DHCP маршрутизатора или задан ли ручной IPv4.")
+        }
+        let wired = ethernetIPv4.filter { sameIPv4Subnet(address, $0) }
         guard !wired.isEmpty else {
-            throw OperationError("У Ethernet Mac нет IPv4 в подсети \(host). Проверь подключение к LAN-порту Keenetic и адрес на кабельном адаптере.")
+            let addresses = ethernetIPv4.compactMap { $0["host"] }.joined(separator: ", ")
+            throw OperationError("Ethernet Mac использует IPv4 \(addresses). Адрес \(host) находится вне кабельной подсети. Проверь IPv4 Keenetic.")
         }
         let route = try runCommand(URL(fileURLWithPath: "/sbin/route"), ["-n", "get", host], timeout: 3)
         let fields = String(decoding: route.stdout, as: UTF8.self).split(separator: "\n")
@@ -2094,14 +2335,15 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
         let viaGateway = fields.contains { $0.hasPrefix("flags:") && $0.contains("GATEWAY") }
         guard route.status == 0, !viaGateway, let interface,
               let localIP = wired.first(where: { $0["interface"] == interface })?["host"] else {
-            throw OperationError("Маршрут Mac к \(host) не идёт напрямую по Ethernet. Проверь, не совпадает ли подсеть Keenetic с другой подключённой сетью.")
+            let path = interface.map { "macOS выбрала интерфейс \($0)." } ?? "macOS не определила интерфейс маршрута."
+            throw OperationError("Для \(host) нужен прямой маршрут по Ethernet. \(path) Проверь, совпадают ли подсети Keenetic и другой подключённой сети.")
         }
         return (interface, localIP)
     }
 
     private func openKeeneticSetup(_ input: String, id: String) throws {
         guard let address = IPv4Address(input), !address.isMulticast else {
-            throw OperationError("Укажи IPv4 Keenetic, например 192.168.1.1.")
+            throw OperationError("Укажи IPv4 маршрутизатора, например 192.168.1.1.")
         }
         let host = address.rawValue.map(String.init).joined(separator: ".")
         guard let url = URL(string: "http://" + host + "/") else {
@@ -2113,14 +2355,18 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             let checked = Result {
                 let cable = try keeneticCable(address, host: host)
                 let response = try runCommand(URL(fileURLWithPath: "/usr/bin/curl"), [
-                    "--disable", "--silent", "--head", "--noproxy", "*", "--interface", cable.interface,
-                    "--connect-timeout", "2", "--max-time", "4", "--output", "/dev/null", "--write-out", "%{http_code}",
+                    "--disable", "--silent", "--include", "--noproxy", "*", "--interface", cable.interface,
+                    "--connect-timeout", "2", "--max-time", "4", "--max-filesize", "262144", "--limit-rate", "128K",
                     "--", url.absoluteString
                 ], timeout: 5)
-                guard response.status == 0, let code = Int(String(decoding: response.stdout, as: UTF8.self)), (100...599).contains(code) else {
-                    throw OperationError("\(host) не ответил по HTTP через Ethernet \(cable.interface) (Mac \(cable.localIP)). Проверь, что кабель подключён к LAN-порту Keenetic.")
+                let page = String(decoding: response.stdout.prefix(262144), as: UTF8.self)
+                guard [0, 63].contains(response.status), page.hasPrefix("HTTP/") else {
+                    throw OperationError("Маршрут к \(host) проходит через Ethernet \(cable.interface) (Mac \(cable.localIP)). Веб-панель не ответила по HTTP. Проверь адрес Keenetic и доступность веб-панели на его LAN-порту.")
                 }
-                return cable
+                guard let identity = KeeneticIdentity.read(page) else {
+                    throw OperationError("Веб-панель \(host) ответила. По ответу не удалось подтвердить Keenetic. Встроенная настройка сейчас поддерживает Keenetic.")
+                }
+                return (cable, identity)
             }
             DispatchQueue.main.async { [self] in
                 guard keeneticRequest == id else {
@@ -2133,9 +2379,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
                     return
                 }
                 do {
-                    let cable = try checked.get()
+                    let (cable, identity) = try checked.get()
                     keeneticWindow?.close()
-                    let panel = KeeneticSetupWindow(address: url, interface: cable.interface) { [weak self] in
+                    let panel = KeeneticSetupWindow(address: url, identity: identity, interface: cable.interface, localIP: cable.localIP) { [weak self] in
                         self?.keeneticWindow = nil
                     }
                     keeneticWindow = panel
