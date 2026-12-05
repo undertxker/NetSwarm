@@ -493,6 +493,14 @@ h3 {font-size:15px}
       <div><h2 id="management-name"></h2><p class="meta mono" id="management-address"></p></div>
       <button type="button" class="button" id="management-close">Закрыть</button>
     </div>
+    <form id="management-web" autocomplete="off">
+      <h3>Веб-панель устройства</h3>
+      <label>Адрес веб-панели<input name="url" inputmode="url" maxlength="2048" required autocapitalize="off" spellcheck="false"></label>
+      <div class="actions">
+        <button type="submit" class="button primary">Открыть в браузере</button>
+        <button type="button" class="button" id="management-web-scheme"></button>
+      </div>
+    </form>
     <form id="management-ssh" autocomplete="off">
       <h3>Подключение по SSH</h3>
       <div class="management-fields">
@@ -500,15 +508,10 @@ h3 {font-size:15px}
         <label>SSH-порт<input name="port" type="number" min="1" max="65535" value="22" required></label>
       </div>
       <div class="actions">
-        <button type="submit" class="button primary">Открыть SSH</button>
+        <button type="submit" class="button">Открыть SSH</button>
         <button type="button" class="button" id="management-cisco">Интерфейсы Cisco</button>
         <button type="button" class="button" id="management-cisco-mac" hidden>Таблица MAC Cisco</button>
       </div>
-    </form>
-    <form id="management-web" autocomplete="off">
-      <h3>Веб-панель устройства</h3>
-      <label>Адрес веб-панели<input name="url" inputmode="url" maxlength="2048" required autocapitalize="off" spellcheck="false"></label>
-      <div class="actions"><button type="submit" class="button">Открыть в браузере</button></div>
     </form>
     <p class="meta" id="management-status" role="status"></p>
   </dialog>
@@ -1196,7 +1199,7 @@ function lanBoard() {
   cables.push(...forwarding.values());
   if (equipmentOnly.checked) {
     const attached = new Set(cables.flatMap(link=>[link.a,link.b]));
-    return {devices:devices.filter(device=>device.equipment || attached.has(device.id)),cables};
+    return {devices:devices.filter(device=>device.equipment || device.gateway || attached.has(device.id)),cables};
   }
   const mac = byID.get("local-mac");
   const localInterfaces = new Set(local.map(info=>info.interface));
@@ -1555,7 +1558,7 @@ const lanRoleLabels={
   switch:["Коммутатор","Управление коммутатором"],
   combined:["Маршрутизация и коммутация","Управление устройством"],
   accessPoint:["Точка доступа","Управление устройством"],
-  gateway:["Шлюз Mac","Управление шлюзом"],
+  gateway:["Шлюз Mac","Управление маршрутизатором"],
   unknown:["Роль не определена","Управление устройством"]
 };
 function equipmentRole(item) {
@@ -1754,6 +1757,7 @@ byId("configure-peer").addEventListener("click",()=>{
 const managementPanel=byId("management-panel");
 const managementSSH=byId("management-ssh");
 const managementWeb=byId("management-web");
+const managementWebScheme=byId("management-web-scheme");
 const managementButtons=managementPanel.querySelectorAll("form button");
 let managementSelection=null;
 
@@ -1763,31 +1767,50 @@ function managementStatus(message,error=false) {
   status.classList.toggle("failed",error);
 }
 
+function setManagementWebScheme(scheme) {
+  managementWeb.elements.url.value=managementSelection.webURLs[scheme];
+  const alternate=scheme==="https" ? "http" : "https";
+  managementWebScheme.value=alternate;
+  managementWebScheme.textContent="Подставить "+alternate.toUpperCase()+"-адрес";
+}
+
 byId("manage-equipment").addEventListener("click",()=>{
   if (!mac || liveSource!=="lan" || managementPanel.hasAttribute("open")) return;
   const item=currentLiveItem();
   const host=managementHost(item);
   if (!host) return;
   const name=(item.name ?? "").trim().slice(0,80) || host;
-  managementSelection={host,name,busy:false};
+  const services=hardware.neighbors.filter(service=>service.source==="Bonjour" &&
+    (service.host===host || service.addresses?.split(",").includes(host)));
+  const servicePort=type=>{
+    const port=Number(services.find(service=>service.type===type)?.port);
+    return Number.isInteger(port) && port>=1 && port<=65535 ? port : null;
+  };
+  const webHost=host.includes(":") ? "["+host.replace("%","%25")+"]" : host;
+  const httpPort=servicePort("_http._tcp."), httpsPort=servicePort("_https._tcp.");
+  const webURLs={
+    https:"https://"+webHost+(httpsPort && httpsPort!==443 ? ":"+httpsPort : "")+"/",
+    http:"http://"+webHost+(httpPort && httpPort!==80 ? ":"+httpPort : "")+"/"
+  };
+  managementSelection={host,name,webURLs,busy:false};
   managementSSH.reset();
   for (const button of managementButtons) button.disabled=false;
   byId("management-cisco-mac").hidden=!equipmentRole(item).switching;
-  const service=item.connection;
-  const servicePort=Number(service?.port);
-  const serviceMatches=Number.isInteger(servicePort) && servicePort>=1 && servicePort<=65535 &&
-    (service.host===host || service.addresses?.split(",").includes(host));
-  if (serviceMatches && service.type==="_ssh._tcp.") managementSSH.elements.port.value=servicePort;
-  const webHost=host.includes(":")?"["+host.replace("%","%25")+"]":host;
-  const webPort=serviceMatches && service.type==="_https._tcp." && servicePort!==443?":"+servicePort:"";
-  managementWeb.elements.url.value="https://"+webHost+webPort+"/";
+  const sshPort=servicePort("_ssh._tcp.");
+  if (sshPort) managementSSH.elements.port.value=sshPort;
+  setManagementWebScheme(httpPort && !httpsPort ? "http" : "https");
   byId("management-name").textContent=name;
   byId("management-address").textContent=host;
   managementStatus("");
   managementPanel.hidden=false;
   if (typeof managementPanel.showModal==="function") managementPanel.showModal();
   else managementPanel.setAttribute("open","");
-  managementSSH.elements.user.focus();
+  (item.gateway ? managementWeb.elements.url : managementSSH.elements.user).focus();
+});
+managementWebScheme.addEventListener("click",()=>{
+  if (!managementSelection || managementSelection.busy) return;
+  setManagementWebScheme(managementWebScheme.value);
+  managementStatus("");
 });
 function closeManagement() {
   managementSelection=null;
