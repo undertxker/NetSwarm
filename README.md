@@ -4,6 +4,8 @@
 
 ## Запуск
 
+Для Windows и macOS доступны готовые сборки. Инструкция для Windows описывает карту локальной сети и настройку Keenetic по кабелю. [Скачать NetSwarm](https://github.com/undertxker/NetSwarm/releases/latest) · [Открыть инструкцию для Windows](ЗАПУСК.md#настройка-keenetic-в-windows)
+
 Нужен Python 3.9 или новее. Запусти из этой папки:
 
 ```sh

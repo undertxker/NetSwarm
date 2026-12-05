@@ -389,6 +389,7 @@ h3 {font-size:15px}
       <tbody id="lan-probe-rows"></tbody>
     </table>
   </div>
+  <div id="lldp-network-section">
   <h2 class="section-heading">Физические кабели</h2>
   <p class="sub">LLDP показывает пары портов. Запись MAC указывает, за каким портом коммутатор видел устройство.</p>
   <details class="surface live-form" id="lldp-settings">
@@ -405,6 +406,7 @@ h3 {font-size:15px}
   </details>
   <p id="discovery-status" class="device-feedback" role="status"></p>
   <ul id="lldp-sources" class="lldp-sources"></ul>
+  </div>
   <div id="lan-device-slot"><div id="saved-connections">
   <h3 class="section-heading" id="saved-connections-title">Сохранённые подключения</h3>
   <p class="sub" id="saved-connections-help">Добавь адрес устройства в тестовой сети для ping, SSH или входа в его веб-интерфейс.</p>
@@ -521,7 +523,7 @@ h3 {font-size:15px}
     <div class="management-heading">
       <div>
         <h2 id="router-setup-title">Настройка маршрутизатора</h2>
-        <p class="meta">Подключи Mac к LAN-порту. NetSwarm определит устройство по ответу веб-панели.</p>
+        <p class="meta">Подключи компьютер к LAN-порту. NetSwarm определит устройство по ответу веб-панели.</p>
       </div>
       <button type="button" class="button" id="router-setup-close">Закрыть</button>
     </div>
@@ -530,6 +532,24 @@ h3 {font-size:15px}
       <div class="actions"><button type="submit" class="button primary" id="router-setup-submit">Определить и открыть настройки</button></div>
     </form>
     <p class="meta" id="router-setup-status" role="status"></p>
+    <form id="router-assistant-form" autocomplete="off" hidden>
+      <h3>ИИ-помощник</h3>
+      <div class="management-fields">
+        <label>SSH-логин<input name="user" value="admin" maxlength="64" required spellcheck="false"></label>
+        <label>SSH-порт<input name="port" type="number" min="1" max="65535" value="22" required></label>
+      </div>
+      <label>Порт локальной модели<input name="modelPort" type="number" min="1" max="65535" value="1234" required></label>
+      <label>Задача<input name="task" required maxlength="800" placeholder="Покажи модель роутера"></label>
+      <div class="actions">
+        <button type="submit" class="button primary">Разобрать задачу</button>
+        <button type="button" class="button" id="router-open-ssh">Открыть SSH</button>
+      </div>
+      <p id="router-assistant-status" class="meta" role="status"></p>
+      <div id="router-assistant-change" class="actions" hidden>
+        <button type="button" class="button primary" id="router-apply">Применить и сохранить</button>
+        <button type="button" class="button" id="router-discard">Отменить изменение</button>
+      </div>
+    </form>
   </dialog>
 </main>
 <main id="editor-page" class="editor" hidden>
@@ -810,6 +830,7 @@ h3 {font-size:15px}
 </div>
 <script>
 const native = window.webkit?.messageHandlers?.netSwarm;
+const windowsDesktop = typeof window.netSwarmWindowsRequest === "function";
 const requests = new Map();
 let requestNumber = 0;
 window.receiveNative = (id, result) => {
@@ -822,14 +843,18 @@ window.receiveNative = (id, result) => {
 function nativeRequest(action, data={}) {
   const id = String(++requestNumber);
   return new Promise(resolve => {
-    const timeout=action==="start" ? 170000 : ["searchLAN","agentRun","restore"].includes(action) ? 120000 : 65000;
+    const timeout=action==="start" ? 170000 : ["searchLAN","agentRun","restore","routerAssistantPlan"].includes(action) ? 120000 : 65000;
     const modalActions=["agentPick","agentSave","upkeepPick","upkeepConnect","defenderPick","defenderRouter","defenderApply","defenderRollback","defenderSave","defenderSaveHTML"];
     const timer = modalActions.includes(action) ? null : setTimeout(() => {
       requests.delete(id);
       resolve({error:"Приложение не получило ответ вовремя."});
     }, timeout);
     requests.set(id,{resolve,timer});
-    native.postMessage({id,action,data});
+    if (windowsDesktop) {
+      window.netSwarmWindowsRequest({id,action,data}).then(accepted=>{
+        if (!accepted) window.receiveNative(id,{error:"Не удалось передать запрос приложению Windows."});
+      }).catch(()=>window.receiveNative(id,{error:"Интерфейс Windows не получил ответ приложения."}));
+    } else native.postMessage({id,action,data});
   });
 }
 const nodes = {
@@ -862,6 +887,8 @@ let lastLive = null;
 let labBusy = false;
 let labActionStatus = "";
 const mac = Boolean(native);
+const desktopLAN = mac || windowsDesktop;
+const platformLabel = windowsDesktop ? "Windows" : "Mac";
 const localServer = location.protocol === "http:" || location.protocol === "https:";
 
 function label(id) {
@@ -1038,7 +1065,7 @@ const liveScroll = byId("live-scroll");
 const livePicker = byId("live-picker");
 const liveControls = new Map();
 const selectedLive = {lima:null,lan:null};
-let liveSource = "lima";
+let liveSource = windowsDesktop ? "lan" : "lima";
 let liveBoard = {devices:[],cables:[]};
 let boardStructure = null;
 let hardware = {neighbors:[],sources:[],nodes:[],links:[],forwarding:[],dnsNames:{}};
@@ -1121,7 +1148,7 @@ function lanBoard() {
     if (!peer) {
       const local = info.role==="local", gateway = info.role==="gateway";
       peer={id,name:name || info.vendor || info.host,caption:local || gateway ? info.host : info.interface || info.source,
-        detail:local ? "Интерфейсы этого Mac" : gateway ? "Шлюз локальной сети" : "Обнаружен в локальной сети",
+        detail:local ? "Локальные интерфейсы · "+platformLabel : gateway ? "Шлюз локальной сети" : "Обнаружен в локальной сети",
         host:info.host,state:local || gateway ? true : null,observations:[],connection:info,local,gateway};
       neighbors.set(id,peer);
     }
@@ -1143,7 +1170,7 @@ function lanBoard() {
     if (info.type && !["_device-info._tcp.","_airplay._tcp.","_rfb._tcp."].includes(info.type)) peer.connection=info;
     if (info.role==="gateway") {
       peer.gateway=true;
-      peer.detail="Шлюз для маршрута Mac";
+      peer.detail="Шлюз для маршрута · "+platformLabel;
       if (!info.host.includes(":")) peer.managementHost ??= info.host;
       peer.gatewayHost ??= info.host;
       (peer.defaultRoutes ??= new Map()).set(info.host+"|"+info.interface,[info.host,info.interface]);
@@ -1151,7 +1178,7 @@ function lanBoard() {
     if (info.reachability && !peer.local) (peer.cacheEntries ??= []).push(info);
     const readAt=info.source==="Ping"?automaticProbes.get(info.host)?.at:hardwareCheckedAt;
     const observation = [info.source,info.host,info.interface,info.type,neighborEvidence[info.reachability],
-      readAt && (info.source==="Ping"?"Проба в ":"Снимок Mac в ")+observationTime(readAt)].filter(Boolean).join(" · ");
+      readAt && (info.source==="Ping"?"Проба в ":"Снимок "+platformLabel+" в ")+observationTime(readAt)].filter(Boolean).join(" · ");
     if (!peer.observations.includes(observation)) peer.observations.push(observation);
   }
   devices.push(...Array.from(neighbors.values()).sort((a,b)=>a.id.localeCompare(b.id)));
@@ -1176,7 +1203,7 @@ function lanBoard() {
     peer.reachable=Boolean(checked || reachable);
     peer.stale=!peer.reachable && peer.cacheEntries.every(entry=>entry.reachability==="stale");
     peer.cached=!peer.reachable;
-    peer.caption=peer.reachable ? "Недавно отвечал" : peer.stale ? "Запись устарела" : "В кэше Mac";
+    peer.caption=peer.reachable ? "Недавно отвечал" : peer.stale ? "Запись устарела" : "В кэше "+platformLabel;
     peer.detail=peer.reachable ? "Есть свежее подтверждение связи" : peer.stale
       ? "Устаревшая запись в таблице Mac" : "Запись в таблице Mac. Доступность неизвестна.";
   }
@@ -1320,22 +1347,26 @@ function renderLive() {
   const isLima=liveSource==="lima";
   byId("live-description").textContent = isLima
     ? "Контейнеры и пары портов, которые видит Linux. Выбери узел или кабель для подробностей."
+    : windowsDesktop ? "Интерфейсы Windows, маршруты через шлюзы и соседи из таблицы ARP. Карта обновляется автоматически."
     : "Устройства локальной сети, IP-маршрут через шлюз и сведения о физических кабелях.";
   byId("device-page").hidden = isLima;
-  byId("open-router-setup").hidden = !mac || isLima;
+  byId("open-router-setup").hidden = !desktopLAN || isLima;
   byId("defender-from-map").hidden = !mac || isLima;
+  byId("lldp-network-section").hidden=windowsDesktop;
+  byId("saved-connections").hidden=windowsDesktop;
   if (!isLima) renderLANProbes();
   byId("live-diagnostics").hidden = !isLima;
   byId("live-route-key").hidden = !isLima;
   byId("live-down-key").hidden = !isLima;
+  byId("live-cable-key").hidden=windowsDesktop;
   byId("live-cable-key").lastElementChild.textContent=isLima?"Подтверждённая связь":"Соседство по LLDP";
   byId("lan-route-key").hidden=isLima || equipmentOnly.checked;
   byId("lan-neighbor-key").hidden=isLima || equipmentOnly.checked;
   byId("lan-forwarding-key").hidden=isLima || !liveBoard.cables.some(cable=>cable.kind==="forwarding");
   byId("stale-filter").hidden=isLima || equipmentOnly.checked;
-  byId("equipment-filter").hidden=isLima;
-  byId("lan-search-option").hidden=isLima;
-  byId("lan-search-status").hidden=isLima || !autoDiscoverLAN.checked;
+  byId("equipment-filter").hidden=isLima || windowsDesktop;
+  byId("lan-search-option").hidden=isLima || windowsDesktop;
+  byId("lan-search-status").hidden=isLima || windowsDesktop || !autoDiscoverLAN.checked;
   const labNodes=isLima?liveBoard.devices.filter(device=>device.managed):[];
   const stoppedNodes=labNodes.filter(device=>!device.running);
   const missingNodes=Object.keys(nodes).filter(id=>!labNodes.some(device=>device.id===id));
@@ -1366,7 +1397,7 @@ function renderLive() {
   const checkedAt = isLima ? live?.checkedAt : hardwareCheckedAt;
   const total = counted(liveBoard.devices.length,{one:"устройство",few:"устройства",many:"устройств"});
   const byKind = kind => liveBoard.cables.filter(cable=>cable.kind===kind).length;
-  const physicalCounts = [counted(byKind("lldp"),{one:"кабель",few:"кабеля",many:"кабелей"})+" LLDP"];
+  const physicalCounts = windowsDesktop ? [] : [counted(byKind("lldp"),{one:"кабель",few:"кабеля",many:"кабелей"})+" LLDP"];
   if (byKind("forwarding")) physicalCounts.push("Наблюдений MAC за портом: "+byKind("forwarding"));
   const counts = isLima ? counted(liveBoard.cables.length,{one:"связь",few:"связи",many:"связей"})
     : [...(equipmentOnly.checked ? [] : [
@@ -1380,8 +1411,8 @@ function renderLive() {
   const probe=live?.probe;
   const httpStatus=isLima && probe ? (probe.ok?" · HTTP отвечает":" · HTTP-проба не прошла") : "";
   const snapshotTime=pollingLima ? "Проверяю связь…" : checkedAt
-    ? (isLima?"Обновлено ":"Снимок Mac в ")+observationTime(checkedAt)+httpStatus : "";
-  updated.textContent=pollingError ? ["Опрос Mac не удался. "+pollingError,
+    ? (isLima?"Обновлено ":"Снимок "+platformLabel+" в ")+observationTime(checkedAt)+httpStatus : "";
+  updated.textContent=pollingError ? ["Не удалось обновить данные "+platformLabel+". "+pollingError,
     checkedAt && "Последний успешный снимок в "+observationTime(checkedAt)].filter(Boolean).join(" · ") : snapshotTime;
   const observation = isLima ? live?.error : hardware.error;
   const path=live?.route;
@@ -1466,7 +1497,7 @@ function renderLive() {
     empty.className="live-empty";
     empty.textContent=!isLima && equipmentOnly.checked ? "Добавь маршрутизатор или коммутатор в опрос SNMP."
       : observation || (checkedAt ?
-      isLima?"Контейнеры стенда пока отсутствуют.":"Mac пока не видит соседей." :
+      isLima?"Контейнеры стенда пока отсутствуют.":platformLabel+" пока не видит соседей." :
       "Получаю данные для карты…");
     liveDiagram.replaceChildren(empty);
   }
@@ -1509,16 +1540,16 @@ function renderLive() {
   terminal.hidden=!mac || !isLima || !selectedItem?.managed || cable || !selectedItem.running;
   terminal.disabled=labBusy;
   const ping=byId("ping-peer");
-  ping.hidden=!mac || isLima || cable || !selectedItem?.pingHost;
+  ping.hidden=!desktopLAN || isLima || cable || !selectedItem?.pingHost;
   ping.disabled=!!selectedItem?.probe?.busy;
   ping.textContent=ping.disabled ? "Проверяю…" : "Проверить связь";
   const routerHost=routerSetupHost(selectedItem,role);
   const manage=byId("manage-equipment");
   manage.hidden=!mac || isLima || !managementHost(selectedItem);
   manage.textContent=routerHost ? "SSH и веб-доступ" : role?.action ?? "Управление устройством";
-  byId("configure-router").hidden=!mac || isLima || !routerHost;
-  byId("configure-peer").hidden=isLima || cable || !selectedItem?.host || selectedItem.local || !manage.hidden;
-  byId("configure-equipment").hidden=isLima || cable || !selectedItem?.managementHost ||
+  byId("configure-router").hidden=!desktopLAN || isLima || !routerHost;
+  byId("configure-peer").hidden=windowsDesktop || isLima || cable || !selectedItem?.host || selectedItem.local || !manage.hidden;
+  byId("configure-equipment").hidden=windowsDesktop || isLima || cable || !selectedItem?.managementHost ||
     hardware.sources.some(source=>source.host===selectedItem.managementHost);
 }
 function liveDetails(item,cable,isLima) {
@@ -1532,10 +1563,10 @@ function liveDetails(item,cable,isLima) {
       return [cable ? port : name,[...(live.addresses?.[port] ?? []),status,peer && "Сосед "+peer].filter(Boolean).join(" · ")];
     });
   }
-  if (item.evidence) return [["Интерфейс Mac",item.interface],...item.evidence.map(info=>[
+  if (item.evidence) return [["Интерфейс "+platformLabel,item.interface],...item.evidence.map(info=>[
     item.kind==="route" ? "Следующий узел" : info.source,
     [info.host,item.kind==="neighbor" && neighborEvidence[info.reachability]].filter(Boolean).join(" · ")
-  ]),...(hardwareCheckedAt?[["Снимок Mac",observationTime(hardwareCheckedAt)]]:[])];
+  ]),...(hardwareCheckedAt?[["Снимок "+platformLabel,observationTime(hardwareCheckedAt)]]:[])];
   if (item.kind==="forwarding") return [["Наблюдение BRIDGE-MIB",item.ports[0]],["MAC",item.mac],
     ...(item.source?[["Источник SNMP",item.source]]:[]),
     ...(item.checkedAt?[["Опрос коммутатора",observationTime(item.checkedAt)]]:[])];
@@ -1577,7 +1608,7 @@ const lanRoleLabels={
   switch:["Коммутатор","Управление коммутатором"],
   combined:["Маршрутизация и коммутация","Управление устройством"],
   accessPoint:["Точка доступа","Управление устройством"],
-  gateway:["Шлюз Mac","Управление маршрутизатором"],
+  gateway:["Шлюз "+platformLabel,"Управление маршрутизатором"],
   unknown:["Роль не определена","Управление устройством"]
 };
 function equipmentRole(item) {
@@ -1589,11 +1620,11 @@ function equipmentRole(item) {
   const kind=routing && switching ? "combined" : routing ? "router" : wireless ? "accessPoint"
     : switching ? "switch" : item.gateway ? "gateway" : "unknown";
   const [label,action]=lanRoleLabels[kind];
-  const name=item.gateway && kind!=="gateway"?label+" · Шлюз Mac":label;
+  const name=item.gateway && kind!=="gateway"?label+" · Шлюз "+platformLabel:label;
   const evidence=[];
   if (item.defaultRoutes?.size) {
     const routes=[...item.defaultRoutes.values()].map(([host,iface])=>iface?host+" ("+iface+")":host);
-    evidence.push("Маршрут Mac по умолчанию через "+routes.join(", "));
+    evidence.push("Маршрут "+platformLabel+" по умолчанию через "+routes.join(", "));
   }
   if (capabilities.length) {
     evidence.push(["LLDP · "+capabilities.map(code=>lldpCapabilityLabels[code]).join(", "),
@@ -1736,7 +1767,10 @@ function selectLiveSource(source) {
   render();
 }
 for (const button of liveSourceButtons) {
-  if (button.dataset.liveSource!=="lima") button.hidden=!mac;
+  const source=button.dataset.liveSource;
+  button.hidden=source==="lima" ? windowsDesktop : source==="lan" ? !desktopLAN : !mac;
+  button.setAttribute("aria-pressed",String(source===liveSource));
+  if (windowsDesktop && source==="lan") button.textContent="Локальная сеть Windows";
   button.addEventListener("click",()=>selectLiveSource(button.dataset.liveSource));
 }
 byId("refresh-live").addEventListener("click",()=>{
@@ -1745,7 +1779,7 @@ byId("refresh-live").addEventListener("click",()=>{
     renderLive();
   } else {
     restartDiscoveryPoll();
-    if (!lanSearchRunning) updateLANSearch();
+    if (mac && !lanSearchRunning) updateLANSearch();
   }
 });
 byId("start-lab").addEventListener("click",()=>labAction("start",{},"Стенд запущен"));
@@ -1914,14 +1948,28 @@ const routerSetupPanel=byId("router-setup-panel");
 const routerSetupForm=byId("router-setup-form");
 const routerSetupSubmit=byId("router-setup-submit");
 const routerSetupStatus=byId("router-setup-status");
+const routerAssistantForm=byId("router-assistant-form");
+const routerAssistantStatus=byId("router-assistant-status");
+const routerAssistantChange=byId("router-assistant-change");
 let routerSetupCheck=null;
 let routerSetupTrigger=null;
+let routerAssistantSession=null;
+
+function resetRouterAssistant() {
+  routerAssistantSession=null;
+  routerAssistantForm.hidden=true;
+  routerAssistantChange.hidden=true;
+  routerAssistantStatus.textContent="";
+  routerAssistantStatus.classList.remove("failed");
+  for (const button of routerAssistantForm.querySelectorAll("button")) button.disabled=false;
+}
 
 function showRouterSetup(trigger,host="") {
-  if (!mac || liveSource!=="lan" || routerSetupPanel.open) return;
+  if (!desktopLAN || liveSource!=="lan" || routerSetupPanel.open) return;
   routerSetupTrigger=trigger;
   routerSetupStatus.textContent="";
   routerSetupStatus.classList.remove("failed");
+  resetRouterAssistant();
   if (host) routerSetupForm.elements.host.value=host;
   routerSetupPanel.hidden=false;
   if (typeof routerSetupPanel.showModal==="function") routerSetupPanel.showModal();
@@ -1936,10 +1984,11 @@ byId("configure-router").addEventListener("click",event=>{
 });
 
 function closeRouterSetup(restoreFocus) {
-  if (routerSetupCheck) {
+  if (routerSetupCheck || routerAssistantSession) {
     routerSetupCheck=null;
     nativeRequest("cancelRouterSetup");
   }
+  resetRouterAssistant();
   if (routerSetupPanel.open && typeof routerSetupPanel.close==="function") routerSetupPanel.close();
   else routerSetupPanel.removeAttribute("open");
   routerSetupPanel.hidden=true;
@@ -1960,6 +2009,7 @@ routerSetupForm.addEventListener("submit",event=>{
 async function checkRouterSetup() {
   if (!routerSetupPanel.open || routerSetupCheck) return;
   const host=routerSetupForm.elements.host.value.trim();
+  resetRouterAssistant();
   routerSetupStatus.textContent="Проверяю Ethernet и определяю устройство…";
   routerSetupStatus.classList.remove("failed");
   routerSetupSubmit.disabled=true;
@@ -1971,12 +2021,81 @@ async function checkRouterSetup() {
   routerSetupCheck=null;
   routerSetupSubmit.disabled=false;
   routerSetupForm.elements.host.readOnly=false;
-  if (result.ok===true) closeRouterSetup(false);
+  if (result.ok===true && windowsDesktop && result.router) {
+    const router=result.router;
+    const label=["Keenetic",router.model,router.host,router.path.interface,"IPv4 ПК "+router.path.source].filter(Boolean);
+    routerSetupStatus.textContent=label.join(" · ")+". Штатные настройки открыты в отдельном окне.";
+    routerAssistantSession={busy:false,plan:null};
+    routerAssistantForm.hidden=false;
+  } else if (result.ok===true) closeRouterSetup(false);
   else {
     routerSetupStatus.classList.add("failed");
     routerSetupStatus.textContent=result.error || "Не удалось открыть настройки маршрутизатора.";
   }
 }
+
+function routerAssistantMessage(text,failed=false) {
+  routerAssistantStatus.textContent=text;
+  routerAssistantStatus.classList.toggle("failed",failed);
+}
+
+async function runRouterAssistant(action,data,message) {
+  const session=routerAssistantSession;
+  if (!session || session.busy) return null;
+  session.busy=true;
+  for (const button of routerAssistantForm.querySelectorAll("button")) button.disabled=true;
+  routerAssistantMessage(message);
+  const result=await nativeRequest(action,data);
+  if (routerAssistantSession!==session) return null;
+  session.busy=false;
+  for (const button of routerAssistantForm.querySelectorAll("button")) button.disabled=false;
+  if (result.error) {
+    routerAssistantMessage(result.error,true);
+    return null;
+  }
+  return result;
+}
+
+function showRouterAssistantInfo(info) {
+  const text=[info.device,info.model,info.firmware&&"KeeneticOS "+info.firmware,"Описание · "+info.description].filter(Boolean).join(" · ");
+  routerAssistantMessage(text+(info.changed?". Keenetic подтвердил новое описание и принял команду сохранения.":""));
+}
+
+routerAssistantForm.addEventListener("submit",async event=>{
+  event.preventDefault();
+  if (!routerAssistantSession || routerAssistantSession.busy) return;
+  routerAssistantSession.plan=null;
+  routerAssistantChange.hidden=true;
+  const result=await runRouterAssistant("routerAssistantPlan",Object.fromEntries(new FormData(routerAssistantForm)),
+    "Разбираю задачу локальной моделью и проверяю Keenetic по SSH…");
+  if (!result?.info) return;
+  if (result.plan) {
+    routerAssistantSession.plan=result.plan.id;
+    routerAssistantMessage("Описание Keenetic · «"+result.plan.before.description+"» → «"+result.plan.description+"»");
+    routerAssistantChange.hidden=false;
+  } else showRouterAssistantInfo(result.info);
+});
+byId("router-open-ssh").addEventListener("click",async()=>{
+  const {user,port}=Object.fromEntries(new FormData(routerAssistantForm));
+  const result=await runRouterAssistant("routerAssistantSSH",{user,port},"Открываю SSH…");
+  if (result?.ok) routerAssistantMessage("SSH открыт в консоли Windows. Сверь отпечаток ключа Keenetic при первом входе.");
+});
+byId("router-discard").addEventListener("click",()=>{
+  if (!routerAssistantSession) return;
+  const plan=routerAssistantSession.plan;
+  routerAssistantSession.plan=null;
+  routerAssistantChange.hidden=true;
+  if (windowsDesktop && plan) nativeRequest("routerAssistantDiscard",{plan});
+  routerAssistantMessage("Изменение отменено.");
+});
+byId("router-apply").addEventListener("click",async()=>{
+  const plan=routerAssistantSession?.plan;
+  if (!plan) return;
+  routerAssistantSession.plan=null;
+  routerAssistantChange.hidden=true;
+  const result=await runRouterAssistant("routerAssistantApply",{plan},"Применяю описание и проверяю ответ Keenetic…");
+  if (result?.info) showRouterAssistantInfo(result.info);
+});
 
 async function labAction(action,data,message) {
   if (labBusy) return;
@@ -2419,6 +2538,11 @@ async function pollDiscovery(id) {
   if (id!==discoveryGeneration || !discoveryActive) return;
   hardware.error=result.error || "";
   if (!hardware.error) {
+    if (windowsDesktop && hardware.networkKey!==undefined && hardware.networkKey!==result.networkKey) {
+      if (routerSetupPanel.open) closeRouterSetup(true);
+      resetLANMeasurements();
+    }
+    hardware.networkKey=result.networkKey;
     hardware.neighbors=result.neighbors ?? [];
     hardware.dnsNames=result.dnsNames ?? {};
     hardwareCheckedAt=new Date().toISOString();
@@ -2461,7 +2585,7 @@ async function pollLLDP(id) {
 }
 function restartLLDP() {
   clearTimeout(lldpTimer);
-  if (discoveryActive) pollLLDP(++lldpGeneration);
+  if (mac && discoveryActive) pollLLDP(++lldpGeneration);
 }
 function restartDiscoveryPoll() {
   clearTimeout(discoveryTimer);
@@ -2469,7 +2593,7 @@ function restartDiscoveryPoll() {
   restartLLDP();
 }
 function updateDiscovery() {
-  if (!mac) return;
+  if (!desktopLAN) return;
   const active=mode==="live" && liveSource==="lan";
   if (active===discoveryActive) return;
   discoveryActive=active;
@@ -2479,26 +2603,31 @@ function updateDiscovery() {
   clearTimeout(lldpTimer);
   if (active) {
     restartDiscoveryPoll();
-    nativeRequest("listDevices").then(showDevices);
-    nativeRequest("startDiscovery");
-  } else {
+    if (mac) {
+      nativeRequest("listDevices").then(showDevices);
+      nativeRequest("startDiscovery");
+    }
+  } else if (mac) {
     nativeRequest("stopDiscovery");
   }
-  updateLANSearch();
+  if (mac) updateLANSearch();
 }
 autoDiscoverLAN.addEventListener("change",()=>{
   updateLANSearch();
   render();
 });
-window.netSwarmNetworkChanged=()=>{
-  if (managementSelection) closeManagement();
-  hardware={neighbors:[],sources:[],nodes:[],links:[],forwarding:[],dnsNames:{}};
-  hardwareCheckedAt=null;
+function resetLANMeasurements() {
   neighborProbes.clear();
   automaticProbes.clear();
   knownPingPeers.clear();
   lastMACByHost.clear();
   deviceResults.clear();
+}
+window.netSwarmNetworkChanged=()=>{
+  if (managementSelection) closeManagement();
+  hardware={neighbors:[],sources:[],nodes:[],links:[],forwarding:[],dnsNames:{}};
+  hardwareCheckedAt=null;
+  resetLANMeasurements();
   if (ciscoRequest || Object.values(ciscoViews).some(view=>view.report)) {
     resetCisco(ciscoRequest?.action==="ciscoDescription"
       ? "Сеть Mac сменилась во время изменения. Перечитай описание после подключения к стенду."
@@ -2570,7 +2699,7 @@ async function initializeEditor() {
   if (editorReady || editorLoading) return;
   editorLoading = true;
   try {
-    const raw = mac ? (await nativeRequest("loadSimulation")).model : localStorage.getItem("netswarm-simulation");
+    const raw = desktopLAN ? (await nativeRequest("loadSimulation")).model : localStorage.getItem("netswarm-simulation");
     if (raw) {
       const saved = JSON.parse(raw);
       const unique = new Set(saved.nodes.map(node=>node.id));
@@ -2587,7 +2716,7 @@ async function initializeEditor() {
 }
 function saveModel() {
   const data = JSON.stringify(model);
-  if (mac) {
+  if (desktopLAN) {
     nativeRequest("saveSimulation",{model:data}).then(result=>{if (result.error) modelNotice(result.error);});
     return;
   }
@@ -3435,7 +3564,7 @@ for (const button of document.querySelectorAll("[data-agent-view]")) {
 }
 for (const button of document.querySelectorAll("[data-mode]")) {
   if (button.dataset.mode==="agents") button.hidden=!mac;
-  if (button.dataset.mode==="live" && !mac && !localServer) {
+  if (button.dataset.mode==="live" && !desktopLAN && !localServer) {
     button.disabled=true;
     button.title="Запусти NetSwarm-Интерфейс.command для подключения к стенду.";
   }
